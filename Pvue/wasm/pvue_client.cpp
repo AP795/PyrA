@@ -37,7 +37,7 @@ struct Client {
 	std::vector<pyra_tile_id> missing;
 	std::vector<pyra::pvue::PlaneDesc> planes;
 	bool gallery = false;
-	pyra::pvue::DisplayRecipe recipe;
+	std::vector<uint32_t> composites;	// display_composites' planes, three per composite
 	pyra::pvue::Frame frame;
 	std::vector<unsigned char> samples;
 };
@@ -55,7 +55,7 @@ void close_slide ()
 	client.context = nullptr;
 	client.missing.clear();
 	client.planes.clear();
-	client.recipe = {};
+	client.composites.clear();
 }
 
 
@@ -115,6 +115,8 @@ EMSCRIPTEN_KEEPALIVE int pvue_client_open ( const uint8_t *geometry, size_t size
 		close_slide();
 		return report( PYRA_IO_ERROR, reason );
 	}
+	for (const auto &composite : pyra::pvue::display_composites( client.planes, client.gallery ))
+		client.composites.insert( client.composites.end(), composite.planes.begin(), composite.planes.end() );
 	return report( PYRA_OK, error );
 }
 
@@ -125,23 +127,11 @@ EMSCRIPTEN_KEEPALIVE void pvue_client_close ()
 }
 
 
-EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_plane_count ()
-{
-	return uint32_t( client.planes.size() );
-}
-
-
-// The display recipe around `reference` (a DisplayKind); pvue_client_recipe_planes
-// points at its plane indices, pvue_client_recipe_count says how many.
-EMSCRIPTEN_KEEPALIVE int pvue_client_recipe ( uint32_t reference )
-{
-	client.recipe = pyra::pvue::display_recipe( client.planes, client.gallery, reference );
-	return int( client.recipe.kind );
-}
-
-
-EMSCRIPTEN_KEEPALIVE const uint32_t *pvue_client_recipe_planes () { return client.recipe.planes.data(); }
-EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_recipe_count () { return uint32_t( client.recipe.planes.size() ); }
+// The open slide's colour composites (pyra::pvue::display_composites):
+// pvue_client_composite_planes points at their R, G and B plane indices, three
+// per composite; the R plane is the composite's reference.
+EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_composite_count () { return uint32_t( client.composites.size() / 3 ); }
+EMSCRIPTEN_KEEPALIVE const uint32_t *pvue_client_composite_planes () { return client.composites.data(); }
 
 
 EMSCRIPTEN_KEEPALIVE int pvue_client_put ( uint32_t level, uint32_t tile, const uint8_t *data, size_t size )

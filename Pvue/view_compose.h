@@ -59,6 +59,12 @@ struct DisplayRecipe {
 DisplayRecipe display_recipe ( const std::vector<PlaneDesc> &planes, bool gallery, uint32_t reference );
 
 
+// The slide's distinct colour composites (Channels recipes), in plane order, each
+// named once whichever of its planes was chosen. planes[0], the R plane, is a
+// composite's reference. None for a gallery.
+std::vector<DisplayRecipe> display_composites ( const std::vector<PlaneDesc> &planes, bool gallery );
+
+
 // The slide's planes as the rule sees them, and whether it is a gallery.
 bool slide_planes ( pyra_wsi *wsi, std::vector<PlaneDesc> *planes, bool *gallery, std::string *error );
 

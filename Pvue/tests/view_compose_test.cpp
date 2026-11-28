@@ -20,6 +20,7 @@
 #include <vector>
 
 bool run_render_display_tests ( const std::filesystem::path &output );
+bool run_slide_report_tests ();
 
 namespace {
 
@@ -103,6 +104,31 @@ void test_display_recipe_z_of_reference_plane ()
 	expect( pyra::pvue::display_recipe( planes, false, 1 ), DisplayKind::Channels, { 0, 1, 2 } );
 	expect( pyra::pvue::display_recipe( planes, false, 6 ), DisplayKind::Gray, { 6 } );
 	expect( pyra::pvue::display_recipe( planes, false, 99 ), DisplayKind::None, {} );
+}
+
+
+void test_display_composites_one_per_z ()
+{
+	const auto planes = std::vector<PlaneDesc>{ gray( "DAPI", 0 ), gray( "R", 0 ), gray( "G", 0 ), gray( "B", 0 ),
+		gray( "B", 2 ), gray( "G", 2 ), gray( "R", 2 ), gray( "DAPI", 2 ) };
+	const auto composites = pyra::pvue::display_composites( planes, false );
+	require( composites.size() == 2, std::format( "{} composites instead of 2", composites.size() ) );
+	expect( composites[0], DisplayKind::Channels, { 1, 2, 3 } );
+	expect( composites[1], DisplayKind::Channels, { 6, 5, 4 } );
+}
+
+
+void test_display_composites_none_without_b ()
+{
+	const auto planes = std::vector<PlaneDesc>{ gray( "R" ), gray( "G" ), gray( "DAPI" ), { "", PYRA_PIXEL_RGB8, 255, 0 } };
+	require( pyra::pvue::display_composites( planes, false ).empty(), "a composite without a B channel" );
+}
+
+
+void test_display_composites_none_for_gallery ()
+{
+	const auto planes = std::vector<PlaneDesc>{ gray( "R" ), gray( "G" ), gray( "B" ) };
+	require( pyra::pvue::display_composites( planes, true ).empty(), "a gallery listed a composite" );
 }
 
 
@@ -190,9 +216,13 @@ int main ( int argc, char **argv )
 		test_display_recipe_rgb_plane_beside_channels_stays_rgb );
 	passed &= run_case( "test_display_recipe_gallery_has_no_composite", test_display_recipe_gallery_has_no_composite );
 	passed &= run_case( "test_display_recipe_z_of_reference_plane", test_display_recipe_z_of_reference_plane );
+	passed &= run_case( "test_display_composites_one_per_z", test_display_composites_one_per_z );
+	passed &= run_case( "test_display_composites_none_without_b", test_display_composites_none_without_b );
+	passed &= run_case( "test_display_composites_none_for_gallery", test_display_composites_none_for_gallery );
 	passed &= run_case( "test_compose_display_equals_compose_rgb_from_channels",
 		test_compose_display_equals_compose_rgb_from_channels );
 	passed &= run_case( "test_display_rgba_equals_narrow_to_8bit", test_display_rgba_equals_narrow_to_8bit );
+	passed &= run_slide_report_tests();
 	passed &= run_render_display_tests( std::filesystem::path( std::u8string( reinterpret_cast<const char8_t *>( argv[1] ) ) ) );
 	return passed ? 0 : 1;
 }

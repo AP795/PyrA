@@ -451,13 +451,13 @@ endif()
 if(PYRA_BUILD_BRIDGE)
 	add_subdirectory(Core/bridge)
 endif()
+# Pvue, the display layer the viewers share (ViewD and ViewW); its browser client
+# is built by an Emscripten configure of this tree.
+if(PYRA_BUILD_GUI_TEST OR PYRA_BUILD_WEB_TEST OR EMSCRIPTEN)
+	add_subdirectory(Pvue)
+endif()
 if(PYRA_BUILD_GUI_TEST)
 	add_subdirectory(ViewD)
-endif()
-# Pvue, the display layer viewers share; its browser client is built by an
-# Emscripten configure of this tree.
-if(PYRA_BUILD_WEB_TEST OR EMSCRIPTEN)
-	add_subdirectory(Pvue)
 endif()
 if(PYRA_BUILD_WEB_TEST)
 	add_subdirectory(ViewW)

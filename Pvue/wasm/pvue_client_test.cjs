@@ -25,8 +25,6 @@ const kClearCompressed = 1;
 const kLossyRounding = 1;
 // A browser's connections per host: tile fetches in flight at once.
 const kConcurrentFetches = 6;
-// DisplayKind::Channels (Pvue/view_compose.h).
-const kDisplayChannels = 3;
 
 async function fetchAll(ids, fetchOne) {
 	const results = new Array(ids.length);
@@ -158,12 +156,16 @@ async function main() {
 			console.log(label);
 			++mismatches;
 		}
-		if (module._pvue_client_recipe(plane.index) === kDisplayChannels) {
-			const base = module._pvue_client_recipe_planes() >> 2;
-			const rgb = Array.from({length: 3}, (_, i) => module.HEAPU32[base + i]);
+		const compositeBase = module._pvue_client_composite_planes() >> 2;
+// The composite holding the tested plane, else the slide's first: a slide with
+// colour is always checked, whichever plane is tested.
+		const composites = Array.from({length: module._pvue_client_composite_count()}, (_, i) =>
+			Array.from(module.HEAPU32.subarray(compositeBase + 3 * i, compositeBase + 3 * i + 3)));
+		const rgb = composites.find(planes => planes.includes(plane.index)) ?? composites[0];
+		if (rgb) {
 			const view = viewAt(fit / 4);
 			const composite = await complete(() =>
-				module._pvue_client_render_display(plane.index, view.x, view.y, view.width, view.height, view.mpp));
+				module._pvue_client_render_display(rgb[0], view.x, view.y, view.width, view.height, view.mpp));
 			let differ = 0;
 			for (const [component, index] of rgb.entries()) {
 				const channel = await complete(() =>

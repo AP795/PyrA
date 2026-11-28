@@ -7,8 +7,10 @@
 // the open slide, built from the server's geometry. Each view is rendered here
 // from the stored tiles the server sends unchanged - a channel composite from
 // its monochrome channel tiles; tiles a render lacks are fetched, put, and the
-// view rendered again until it is complete. Every pass posts a frame, so the
-// page shows what is already decoded while the rest arrives.
+// view rendered again until it is complete. A pass posts its frame only when it
+// is complete, or when it is the last pass a render allows: a first pass after a
+// jump holds none of the view's tiles and would show black where the page keeps
+// the previous frame over the overview until the tiles arrive.
 //
 // Views travel in lanes ('view', 'overview'): a newer request supersedes an
 // older one of its own lane between passes. Passes of different lanes never
@@ -26,8 +28,6 @@ const kConcurrentFetches = 6;
 const kMaxPasses = 12;
 const kStatusOk = 0;
 const kStatusIncomplete = 6;
-// DisplayKind::Channels (Pvue/view_compose.h).
-const kDisplayChannels = 3;
 
 // The client script comes from the worker's own URL (?client=, set by
 // Pvue.PvueClient) and is loaded at once, as the worker starts.
@@ -81,17 +81,14 @@ if (self.crossOriginIsolated !== false) {
 	ready = Promise.reject(new Error('the page is not cross-origin isolated'));
 ready.then(() => postMessage({type: 'started'}), error => postMessage({type: 'start-failed', message: error.message}));
 
-// The slide's distinct channel composites: [{reference, planes: [r, g, b]}].
+// The slide's distinct channel composites (pyra::pvue::display_composites):
+// [{reference, planes: [r, g, b]}].
 function composites() {
-	const found = new Map();
-	for (let plane = 0; plane < module._pvue_client_plane_count(); ++plane) {
-		if (module._pvue_client_recipe(plane) !== kDisplayChannels) continue;
-		const base = module._pvue_client_recipe_planes() >> 2;
-		const planes = Array.from({length: module._pvue_client_recipe_count()}, (_, i) => module.HEAPU32[base + i]);
-		const key = planes.join(',');
-		if (!found.has(key)) found.set(key, {reference: planes[0], planes});
-	}
-	return [...found.values()];
+	const base = module._pvue_client_composite_planes() >> 2;
+	return Array.from({length: module._pvue_client_composite_count()}, (_, i) => {
+		const planes = Array.from(module.HEAPU32.subarray(base + 3 * i, base + 3 * i + 3));
+		return {reference: planes[0], planes};
+	});
 }
 
 async function open(task) {
@@ -161,9 +158,9 @@ function missingTiles() {
 	return Array.from({length: count}, (_, i) => [module.HEAPU32[base + 2 * i], module.HEAPU32[base + 2 * i + 1]]);
 }
 
-// One pass: render what is held, post it, and fetch what it lacked. True when
-// the frame was complete.
-async function pass(request, stats) {
+// One pass: render what is held, post it when complete or `last`, and fetch
+// what it lacked. True when the frame was complete.
+async function pass(request, stats, last) {
 	const started = performance.now();
 	const status = request.display
 		? module._pvue_client_render_display(request.plane, request.x, request.y, request.width, request.height, request.mpp)
@@ -171,12 +168,14 @@ async function pass(request, stats) {
 	stats.ms += performance.now() - started;
 	if (status !== kStatusOk && status !== kStatusIncomplete) throw new Error(clientError());
 	let missing = status === kStatusIncomplete ? missingTiles() : [];
-	const width = module._pvue_client_width();
-	const height = module._pvue_client_height();
-	const pixels = module.HEAPU8.slice(module._pvue_client_pixels(), module._pvue_client_pixels() + width * height * 4);
 	const complete = status === kStatusOk;
-	postMessage({type: 'frame', generation: session.generation, request, width, height, pixels: pixels.buffer,
-		complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}, [pixels.buffer]);
+	if (complete || last) {
+		const width = module._pvue_client_width();
+		const height = module._pvue_client_height();
+		const pixels = module.HEAPU8.slice(module._pvue_client_pixels(), module._pvue_client_pixels() + width * height * 4);
+		postMessage({type: 'frame', generation: session.generation, request, width, height, pixels: pixels.buffer,
+			complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}, [pixels.buffer]);
+	}
 	while (missing.length) {
 		await fetchTiles(missing, stats);
 		missing = missingTiles();
@@ -190,7 +189,8 @@ async function render(request) {
 	await opening;
 	const stats = {tiles: 0, bytes: 0, ms: 0};
 	for (let count = 0; count < kMaxPasses && request.id === latest[lane]; ++count) {
-		if (await alone(() => request.id === latest[lane] ? pass(request, stats) : true)) return;
+		const last = count === kMaxPasses - 1;
+		if (await alone(() => request.id === latest[lane] ? pass(request, stats, last) : true)) return;
 	}
 }
 

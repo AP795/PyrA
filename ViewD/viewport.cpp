@@ -41,6 +41,7 @@ void Viewport::set_frame ( const QImage &image, const QRectF &rect )
 {
 	image_ = image;
 	image_rect_ = rect;
+	frame_pending_ = true;
 	update();
 }
 
@@ -122,6 +123,11 @@ void Viewport::paintEvent ( QPaintEvent * )
 		QSizeF( image_rect_.width() / mpp_, image_rect_.height() / mpp_ ) );
 	painter.setRenderHint( QPainter::SmoothPixmapTransform );
 	painter.drawImage( target, image_ );
+	painter.end();
+	if (frame_pending_) {
+		frame_pending_ = false;
+		emit frame_shown();
+	}
 }
 
 

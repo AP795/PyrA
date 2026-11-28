@@ -6,6 +6,9 @@
 
 #include "render_evaluator.h"
 
+#include "slide_report.h"
+
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QThread>
 #include <QTimer>
@@ -36,15 +39,35 @@ public:
 	explicit ViewerWindow ( const QString &image_directory = {} );
 	~ViewerWindow () override;
 	void open ( const QString &path, pyra_backend backend = PYRA_BACKEND_NATIVE );
-	void open ( const QString &path, const pyra_context_options &options, const ViewerRecording &saved = {} );
-	ViewerRecording session_for_exit ();
+// keep_view: a reopen of the open slide keeps the plane and the view.
+	void open ( const QString &path, const pyra_context_options &options, const ViewerRecording &saved = {},
+		bool keep_view = false );
+	ViewerSession session_for_exit ();
 	void smoke_test ( const QString &output_directory );
 	void report_message ( const QString &message );
 	const QString &last_loaded_image () const { return last_loaded_image_; }
 	int view_halo_percent () const;
 	void set_view_halo_percent ( int percent );
+// Settings: show the slide report in a dialog when a slide closes. The report
+// is written to the log and the Inspector whether or not it is shown.
+	bool slide_report_enabled () const { return slide_report_enabled_; }
+	void set_slide_report_enabled ( bool enabled ) { slide_report_enabled_ = enabled; }
+	const QString &last_slide_report () const { return last_slide_report_; }
+// The reader options of the next open: the cache sizes and type are Settings'.
+	const pyra_context_options &reader_options () const { return reader_options_; }
+	void set_reader_options ( const pyra_context_options &options ) { reader_options_ = options; }
+
+protected:
+	void closeEvent ( QCloseEvent *event ) override;
 
 private:
+	std::optional<RenderRequest> current_view () const;
+	void report_action ();
+	void sample_caches ( const CacheUsage &usage );
+	void finish_report ( double t_ms, bool wait );
+	void settings_dialog ();
+	void clear_caches ( uint32_t caches );
+	double now_ms () const;
 	void select_plane ( int index, bool preserve_view = false );
 	void update_z_slider ( int index );
 	void open_dialog ( pyra_backend backend );
@@ -82,6 +105,7 @@ private:
 	QAction *record_ = nullptr;
 	QAction *stop_ = nullptr;
 	QAction *replay_ = nullptr;
+	QAction *settings_ = nullptr;
 	QThread thread_;
 	QObject *worker_ = nullptr;
 	std::shared_ptr<RenderEvaluator> evaluator_;
@@ -93,6 +117,10 @@ private:
 	std::optional<RenderRequest> latest_view_;
 	std::optional<double> overscan_failed_mpp_;
 	std::size_t recorded_count_ = 0;
+	bool recording_fits_ = true;	// the held recording fits the open slide (Replay)
+// The saved recording until a slide opens and takes it (a failed startup open
+// leaves it for the next Open).
+	ViewerRecording saved_recording_;
 	unsigned generation_ = 0;
 	std::atomic<unsigned> overview_generation_{ 0 };
 	bool opening_ = false;
@@ -108,7 +136,12 @@ private:
 	QString smoke_output_;
 	QString image_directory_;
 	QString last_loaded_image_;
-	pyra_context_options reader_options_ = reader_options();
+	pyra_context_options reader_options_ = pyra::test::reader_options();
+	pyra::pvue::SlideReport slide_report_;
+	QElapsedTimer clock_;
+	QString last_slide_report_;
+	bool slide_report_enabled_ = false;
+	bool report_frame_pending_ = false;
 	int smoke_step_ = -1;
 };
 

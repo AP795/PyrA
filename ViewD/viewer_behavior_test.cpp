@@ -6,6 +6,7 @@
 #include "generate_wsi_dialog.h"
 #include "minimap.h"
 #include "open_wsi_dialog.h"
+#include "settings_dialog.h"
 #include "test_fixture.h"
 #include "viewer_settings.h"
 #include "viewer_window.h"
@@ -16,11 +17,13 @@
 #include <QColor>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLocale>
 #include <QPlainTextEdit>
@@ -227,26 +230,99 @@ void test_cache_usage_empty_disabled_and_unavailable ()
 }
 
 
-void test_open_dialog_cache_selection ()
+// Settings holds the cache sizes and type (the web viewer's server column);
+// OpenSlide keeps its own cache, so only its PBF applies; resets need a slide.
+void test_settings_dialog_cache_selection ()
 {
 	auto options = pyra::test::reader_options();
 	options.cache_topology = PYRA_CACHE_PER_LEVEL;
-	auto dialog = pyra::test::OpenWsiDialog( {}, QStringLiteral( "test.ptf" ), options );
-	auto *cache = dialog.findChild<QComboBox *>( QStringLiteral( "cacheTopology" ) );
-	auto *backend = dialog.findChild<QComboBox *>( QStringLiteral( "readerBackend" ) );
-	require( cache && backend && cache->isEnabled() && cache->count() == 2 &&
-		dialog.options().cache_topology == PYRA_CACHE_PER_LEVEL, "Open WSI did not restore Level cache selection" );
-	cache->setCurrentIndex( cache->findData( uint32_t( PYRA_CACHE_ARENA ) ) );
-	require( dialog.options().cache_topology == PYRA_CACHE_ARENA, "Arena selection did not reach context options" );
-	cache->setCurrentIndex( cache->findData( uint32_t( PYRA_CACHE_PER_LEVEL ) ) );
-	const auto openslide = backend->findData( uint32_t( PYRA_BACKEND_OPENSLIDE ) );
-	if (openslide >= 0) {
-		backend->setCurrentIndex( openslide );
-		require( !cache->isEnabled(), "OpenSlide offered native cache topology selection" );
-		backend->setCurrentIndex( backend->findData( uint32_t( PYRA_BACKEND_NATIVE ) ) );
-		require( cache->isEnabled() && dialog.options().cache_topology == PYRA_CACHE_PER_LEVEL,
-			"Switching readers lost the native topology selection" );
-	}
+	auto dialog = pyra::test::SettingsDialog( options, false, true );
+	auto *type = dialog.findChild<QComboBox *>( QStringLiteral( "settingsCacheType" ) );
+	auto *tbf = dialog.findChild<QSpinBox *>( QStringLiteral( "settingsTbf" ) );
+	auto *pbf = dialog.findChild<QSpinBox *>( QStringLiteral( "settingsPbf" ) );
+	auto *reset_tbf = dialog.findChild<QCheckBox *>( QStringLiteral( "settingsResetTbf" ) );
+	auto *reset_pbf = dialog.findChild<QCheckBox *>( QStringLiteral( "settingsResetPbf" ) );
+	require( type && tbf && pbf && reset_tbf && reset_pbf && type->count() == 2 &&
+		dialog.choice().options.cache_topology == PYRA_CACHE_PER_LEVEL, "Settings did not restore Per level" );
+	type->setCurrentIndex( type->findData( uint32_t( PYRA_CACHE_ARENA ) ) );
+	tbf->setValue( 64 );
+	pbf->setValue( 0 );
+	reset_pbf->setChecked( true );
+	const auto choice = dialog.choice();
+	require( choice.options.cache_topology == PYRA_CACHE_ARENA &&
+		choice.options.compressed_cache_bytes == 64 * pyra::test::kBytesPerMiB &&
+		choice.options.decoded_cache_bytes == 0 && choice.resets == PYRA_CACHE_DECODED,
+		"Settings did not return the chosen sizes, type and reset" );
+	auto closed = pyra::test::SettingsDialog( options, false, false );
+	closed.findChild<QCheckBox *>( QStringLiteral( "settingsResetTbf" ) )->setChecked( true );
+	require( closed.choice().resets == 0, "Settings reset a cache with no slide open" );
+	options.backend = PYRA_BACKEND_OPENSLIDE;
+	auto openslide = pyra::test::SettingsDialog( options, false, true );
+	require( !openslide.findChild<QSpinBox *>( QStringLiteral( "settingsTbf" ) )->isEnabled() &&
+		!openslide.findChild<QComboBox *>( QStringLiteral( "settingsCacheType" ) )->isEnabled() &&
+		!openslide.findChild<QCheckBox *>( QStringLiteral( "settingsResetTbf" ) )->isEnabled() &&
+		openslide.findChild<QSpinBox *>( QStringLiteral( "settingsPbf" ) )->isEnabled(),
+		"Settings offered OpenSlide the native TBF, type or reset" );
+}
+
+
+// Applies the Settings dialog the window opens, with `set` filling its fields.
+template <typename F>
+void apply_settings ( pyra::test::ViewerWindow &window, F &&set )
+{
+	QTimer::singleShot( 0, [set] {
+		auto *dialog = dynamic_cast<pyra::test::SettingsDialog *>( QApplication::activeModalWidget() );
+		if (!dialog)
+			return;
+		set( *dialog );
+		dialog->accept();
+	} );
+	window.findChild<QAction *>( QStringLiteral( "settings" ) )->trigger();
+}
+
+
+// A new PBF size reopens the slide with its plane and view; a reset empties the
+// cache in place and the report keeps the hits counted before it.
+void test_viewer_settings_reopen_and_reset ( const QDir &directory )
+{
+	auto temporary = QTemporaryDir( directory.filePath( QStringLiteral( "settings-XXXXXX" ) ) );
+	require( temporary.isValid(), "Cannot create the Settings fixture directory" );
+	const auto path = pyra::test::write_test_wsi( temporary.path() );
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto window = pyra::test::ViewerWindow{};
+	window.resize( 1280, 900 );
+	window.show();
+	const auto ui = controls( window );
+	auto *viewport = window.findChild<pyra::test::Viewport *>();
+	auto *planes = window.findChild<QComboBox *>();
+	require( viewport && planes, "Viewer controls are missing" );
+	window.open( path );
+	wait_for( [&] { return ui.native_->isEnabled() &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "Settings fixture did not render" );
+	pump( 100 );
+	viewport->zoom( 0.5, viewport->rect().center() );
+	viewport->pan( { 7, 5 } );
+	planes->setCurrentIndex( 1 );
+	pump( 300 );
+	const auto view = viewport->view_rect();
+	const auto mpp = viewport->mpp();
+	apply_settings( window, [] ( pyra::test::SettingsDialog &dialog ) {
+		dialog.findChild<QSpinBox *>( QStringLiteral( "settingsPbf" ) )->setValue( 48 );
+	} );
+	wait_for( [&] { return ui.report_->toPlainText().contains( QStringLiteral( "PBF cache: 48 MiB" ) ) &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "A new PBF size did not reopen the slide" );
+	require( window.reader_options().decoded_cache_bytes == 48 * pyra::test::kBytesPerMiB &&
+		planes->currentIndex() == 1 && viewport->mpp() == mpp && viewport->view_rect() == view,
+		"Reopening for a new PBF size lost the plane or the view" );
+	pump( 200 );
+	apply_settings( window, [] ( pyra::test::SettingsDialog &dialog ) {
+		dialog.findChild<QCheckBox *>( QStringLiteral( "settingsResetPbf" ) )->setChecked( true );
+	} );
+	wait_for( [&] { return window.statusBar()->currentMessage().contains( QStringLiteral( "Caches reset" ) ); },
+		"Reset PBF did not run" );
+	require( ui.pbf_->value() == 0, "Reset PBF left decoded tiles in the cache" );
+	std::cout << "test_viewer_settings_reopen_and_reset: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
 }
 
 
@@ -424,7 +500,7 @@ void test_viewer_z_slider_selects_available_positions ( const QDir &directory )
 		planes->setCurrentIndex( 1 );
 		require( slider->isVisible() && slider->value() == 1, "Returning to a stack did not restore Z selection" );
 	}
-	const auto recording = window.session_for_exit();
+	const auto recording = window.session_for_exit().recording;
 	require( recording.requests.size() >= 2 && recording.requests[1].plane.zlevel == 2 &&
 		recording.requests[1].plane.channel == QStringLiteral( "G" ), "Z navigation rendered the wrong channel or focal plane" );
 	std::cout << "test_viewer_z_slider_selects_available_positions: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
@@ -461,6 +537,8 @@ void test_viewer_recording_survives_restart ( const QDir &directory )
 	auto settings = pyra::test::ViewerSettings( config.path() );
 	require( settings.load().isEmpty(), "Cannot initialize isolated restart settings" );
 	auto saved = pyra::test::ViewerRecording{};
+	const auto coarse = directory.filePath( QStringLiteral( "coarse.ptf" ) );
+	const auto gallery = directory.filePath( QStringLiteral( "images/gui_raw/gui_raw.glr" ) );
 	{
 		auto first = pyra::test::ViewerWindow{};
 		first.show();
@@ -474,8 +552,9 @@ void test_viewer_recording_survives_restart ( const QDir &directory )
 // Do not press Stop: shutdown must drain the queued Record/render.
 		auto saved_ok = false;
 		const auto connection = QObject::connect( qApp, &QCoreApplication::aboutToQuit, &first, [&] {
-			saved = first.session_for_exit();
-			settings.session_saved( saved );
+			const auto session = first.session_for_exit();
+			saved = session.recording;
+			settings.session_saved( session );
 			saved_ok = settings.save_status();
 		} );
 		QTimer::singleShot( 0, &first, [&first] { first.close(); } );
@@ -497,23 +576,99 @@ void test_viewer_recording_survives_restart ( const QDir &directory )
 		ui.replay_->trigger();
 		wait_for( [&] { return ui.report_->toPlainText().contains( QStringLiteral( "Attempted: %1" )
 			.arg( qulonglong( saved.requests.size() ) ) ); }, "Restored workload did not replay" );
-		require( second.session_for_exit().requests == saved.requests, "Replay changed restored requests" );
-	}
-	{
-		auto other = pyra::test::ViewerWindow{};
-		other.show();
-		const auto ui = controls( other );
-		other.open( directory.filePath( QStringLiteral( "images/gui_raw/gui_raw.glr" ) ),
-			pyra::test::reader_options(), restarted.recording() );
-		wait_for( [&] { return ui.native_->isEnabled(); }, "Explicit alternate startup image did not open" );
+// A slide of other dimensions ignores the positions but keeps the recording.
+		second.open( gallery );
+		wait_for( [&] { return ui.native_->isEnabled() && second.windowTitle().contains( QStringLiteral( "gui_raw" ) ); },
+			"The gallery did not open after the recorded slide" );
 		require( !ui.replay_->isEnabled() &&
-			ui.report_->toPlainText().contains( QStringLiteral( "Saved recording was not restored" ) ),
-			"Recording was attached to a different startup image" );
+			ui.report_->toPlainText().contains( QStringLiteral( "do not fit this slide" ) ),
+			"A slide of other dimensions enabled Replay or did not say why not" );
+		const auto session = second.session_for_exit();
+		require( session.recording.requests == saved.requests && session.image == QFileInfo( gallery ).absoluteFilePath(),
+			"Opening a slide of other dimensions dropped the recording" );
+		restarted.session_saved( session );
+		require( restarted.save_status(), "Exit with a non-fitting slide did not save" );
+	}
+	auto again = pyra::test::ViewerSettings( config.path() );
+	require( again.load().isEmpty() && again.recording().requests == saved.requests,
+		"The recording did not survive a restart on a slide it does not fit" );
+	{
+		auto third = pyra::test::ViewerWindow{};
+		third.show();
+		const auto ui = controls( third );
+		third.open( again.startup_image(), pyra::test::reader_options(), again.recording() );
+		wait_for( [&] { return ui.native_->isEnabled() && third.windowTitle().contains( QStringLiteral( "gui_raw" ) ); },
+			"The saved non-fitting startup image did not open" );
+		require( !ui.replay_->isEnabled() &&
+			ui.report_->toPlainText().contains( QStringLiteral( "do not fit this slide" ) ),
+			"The recording was replayable on a startup slide it does not fit" );
+		third.open( coarse );
+		wait_for( [&] { return ui.replay_->isEnabled(); }, "The recorded slide did not re-enable Replay" );
+		require( ui.report_->toPlainText().contains( QStringLiteral( "fit this slide; Replay is available" ) ),
+			"The fitting slide was not reported" );
+		ui.replay_->trigger();
+		wait_for( [&] { return ui.report_->toPlainText().contains( QStringLiteral( "Attempted: %1" )
+			.arg( qulonglong( saved.requests.size() ) ) ); }, "The kept recording did not replay" );
 	}
 }
 
 
 } // namespace
+
+
+// With the setting on, opening another slide reports the closed one in a dialog,
+// and closing the viewer reports the open one before the window goes.
+void test_viewer_slide_report_on_reopen ( const QDir &directory )
+{
+	auto first_directory = QTemporaryDir( directory.filePath( QStringLiteral( "report-a-XXXXXX" ) ) );
+	auto second_directory = QTemporaryDir( directory.filePath( QStringLiteral( "report-b-XXXXXX" ) ) );
+	require( first_directory.isValid() && second_directory.isValid(), "Cannot create slide report fixture directories" );
+	const auto first = pyra::test::write_test_wsi( first_directory.path() );
+	const auto second = pyra::test::write_test_wsi( second_directory.path() );
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto window = pyra::test::ViewerWindow{};
+	window.resize( 1280, 900 );
+	window.show();
+	window.set_slide_report_enabled( true );
+	const auto ui = controls( window );
+	auto *viewport = window.findChild<pyra::test::Viewport *>();
+	require( viewport, "Viewport is missing" );
+	window.open( first );
+	wait_for( [&] { return ui.native_->isEnabled() &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "First report slide did not render" );
+// A zoom always leaves the shown image's resolution: one wait, until its render
+// is on screen (the status shows each render's own timing). Actions before the
+// first frame is painted belong to the open, so the paint comes first.
+	pump( 100 );
+	const auto rendered = window.statusBar()->currentMessage();
+	viewport->zoom( 0.5, viewport->rect().center() );
+	wait_for( [&] { return window.statusBar()->currentMessage() != rendered &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "Zoomed view did not render" );
+	pump( 100 );
+	window.open( second );
+	wait_for( [&] { return window.findChild<QDialog *>( QStringLiteral( "slideReport" ) ) != nullptr; },
+		"Opening another slide did not show the slide report" );
+	const auto closed = window.last_slide_report();
+	const auto complete = closed.startsWith( QStringLiteral( "Slide report: %1" ).arg( QFileInfo( first ).absoluteFilePath() ) ) &&
+		!closed.contains( QStringLiteral( "first display: none" ) ) && closed.contains( QStringLiteral( "waits: mean" ) ) &&
+		closed.contains( QStringLiteral( "  TBF (compressed)" ) ) && closed.contains( QStringLiteral( "  PBF (decoded)" ) );
+	if (!complete)
+		std::cerr << closed.toStdString() << std::endl;
+	require( complete, "The report of the closed slide lacks its path, waits or caches" );
+	require( ui.report_->toPlainText().contains( closed ), "The report is not in the Inspector" );
+	window.findChild<QDialog *>( QStringLiteral( "slideReport" ) )->close();
+	wait_for( [&] { return window.windowTitle().contains( QFileInfo( second ).fileName() ) &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "Second report slide did not render" );
+	QTimer::singleShot( 200, [] {
+		if (auto *modal = QApplication::activeModalWidget())
+			modal->close();
+	} );
+	window.close();
+	require( window.last_slide_report().startsWith( QStringLiteral( "Slide report: %1" )
+		.arg( QFileInfo( second ).absoluteFilePath() ) ), "Closing the viewer did not report the open slide" );
+	std::cout << "test_viewer_slide_report_on_reopen: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
+}
 
 
 int main ( int argc, char **argv )
@@ -524,12 +679,14 @@ int main ( int argc, char **argv )
 	try {
 		test_cache_usage_known_allocations_and_colors( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_cache_usage_empty_disabled_and_unavailable();
-		test_open_dialog_cache_selection();
+		test_settings_dialog_cache_selection();
 		test_generate_dialog_options_and_lossless();
 		test_generate_dialog_untiled();
 		test_viewer_z_slider_selects_available_positions( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_viewer_zyp_stack_shows_slider( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_viewer_recording_survives_restart( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_viewer_slide_report_on_reopen( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_viewer_settings_reopen_and_reset( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		auto window = pyra::test::ViewerWindow{};
 		window.resize( 1280, 900 );
 		window.show();
@@ -569,19 +726,19 @@ int main ( int argc, char **argv )
 		pyra_get_backend_info( PYRA_BACKEND_OPENSLIDE, &backend, nullptr );
 		if (backend.available) {
 			const auto path = directory.filePath( QStringLiteral( "openslide/compare.ptf" ) );
-			auto dialog = pyra::test::OpenWsiDialog( directory.absolutePath(), path,
-				pyra::test::reader_options() );
-			auto *tbf = dialog.findChild<QSpinBox *>( QStringLiteral( "tbfCacheMiB" ) );
-			auto *pbf = dialog.findChild<QSpinBox *>( QStringLiteral( "pbfCacheMiB" ) );
+// The cache sizes come from Settings; Open WSI adds the reader and threads.
+			auto settings = pyra::test::reader_options();
+			settings.compressed_cache_bytes = 64 * pyra::test::kBytesPerMiB;
+			settings.decoded_cache_bytes = 0;
+			auto dialog = pyra::test::OpenWsiDialog( directory.absolutePath(), path, settings );
 			auto *threads = dialog.findChild<QSpinBox *>( QStringLiteral( "decodeThreads" ) );
-			require( tbf && pbf && threads, "Open WSI resource controls are missing" );
-			tbf->setValue( 64 );
-			pbf->setValue( 0 );
+			require( threads && !dialog.findChild<QSpinBox *>( QStringLiteral( "tbfCacheMiB" ) ),
+				"Open WSI lacks its thread control or still has cache fields" );
 			threads->setValue( 3 );
 			const auto options = dialog.options();
 			require( options.compressed_cache_bytes == 64 * pyra::test::kBytesPerMiB &&
 				options.decoded_cache_bytes == 0 && options.decode_threads == 3,
-				"Open WSI did not translate its resource controls into C API options" );
+				"Open WSI did not keep the Settings caches or did not apply its thread count" );
 			window.open( path, options );
 			wait_for( [&] { return ui.native_->isEnabled() && window.windowTitle().contains( QStringLiteral( "compare.ptf" ) ); },
 				"Native comparison slide did not open" );
@@ -605,10 +762,8 @@ int main ( int argc, char **argv )
 			auto alternate_options = options;
 			alternate_options.backend = PYRA_BACKEND_OPENSLIDE;
 			auto alternate_dialog = pyra::test::OpenWsiDialog( directory.absolutePath(), path, alternate_options );
-			require( !alternate_dialog.findChild<QSpinBox *>( QStringLiteral( "tbfCacheMiB" ) )->isEnabled() &&
-				alternate_dialog.findChild<QSpinBox *>( QStringLiteral( "decodeThreads" ) )->isEnabled() &&
-				alternate_dialog.findChild<QSpinBox *>( QStringLiteral( "pbfCacheMiB" ) )->isEnabled(),
-				"OpenSlide exposes unsupported resource controls" );
+			require( alternate_dialog.findChild<QSpinBox *>( QStringLiteral( "decodeThreads" ) )->isEnabled(),
+				"OpenSlide lost its decoder thread control" );
 			window.open( path, PYRA_BACKEND_OPENSLIDE );
 			wait_for( [&] { return ui.replay_->isEnabled() && window.windowTitle().contains( QStringLiteral( "OpenSlide" ) ); },
 				"Opening with OpenSlide lost the recording" );

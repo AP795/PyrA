@@ -14,9 +14,12 @@
 
 namespace pyra::test {
 
+// One entry of the viewer's plane list: a plane, or (display) the colour
+// composite of the R, G and B channels at zlevel (pyra::pvue::display_composites).
 struct PlaneSelection {
 	QString channel;
 	double zlevel = 0;
+	bool display = false;
 
 	bool operator== ( const PlaneSelection & ) const = default;
 };
@@ -40,18 +43,30 @@ struct PlaneInfo {
 	bool z_is_index = false;
 };
 
+// The render requests of one Record, with the planes and the slide they were
+// recorded on. A recording belongs to no file: it replays on any slide it fits.
 struct ViewerRecording {
 	QString source;
-	qint64 source_size = -1;
-	qint64 source_modified_ms = -1;
 	std::vector<PlaneInfo> planes;
 	std::vector<RenderRequest> requests;
+};
+
+// What the exit saves: the open image (empty when none) and the recording held.
+struct ViewerSession {
+	QString image;
+	ViewerRecording recording;
 };
 
 bool valid_render_request ( const RenderRequest &request );
 QByteArray encode_recording ( const ViewerRecording &recording );
 bool decode_recording ( const QByteArray &data, ViewerRecording *recording, QString *error );
-// Empty on success. The current open image remains usable on validation failure.
-QString validate_recording ( const ViewerRecording &recording, const ViewerRecording &current );
+// Empty when every request is valid and its plane is among the recorded planes.
+QString validate_recording ( const ViewerRecording &recording );
+// Empty when the recording fits a slide with these planes: every recorded
+// request's plane (channel, Z, colour composite, Z as index) exists there, and
+// the part of the request's rectangle on the recorded plane lies inside the new
+// plane, give or take one output pixel. Otherwise the first mismatch, for the
+// report.
+QString recording_fits ( const ViewerRecording &recording, const std::vector<PlaneInfo> &planes );
 
 } // namespace pyra::test

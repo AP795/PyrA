@@ -24,10 +24,15 @@ public:
 	const QString &last_image () const { return last_image_; }
 	QString startup_image ( const QString &explicit_image = {} ) const;
 	void image_loaded ( const QString &path );
-	void session_saved ( ViewerRecording recording );
+	void session_saved ( ViewerSession session );
 	const ViewerRecording &recording () const { return recording_; }
 	int view_halo_percent () const { return view_halo_percent_; }
 	void set_view_halo_percent ( int percent );
+	bool slide_report () const { return slide_report_; }
+	void set_slide_report ( bool show ) { slide_report_ = show; }
+// The reader options with the saved cache sizes and type (Settings).
+	pyra_context_options reader_options () const;
+	void set_reader_options ( const pyra_context_options &options );
 	bool save_status ( QString *error = nullptr ) const;
 
 private:
@@ -36,6 +41,10 @@ private:
 	QString last_image_;
 	ViewerRecording recording_;
 	int view_halo_percent_ = kViewHaloDefaultPercent;
+	bool slide_report_ = false;
+	uint64_t tbf_mib_ = 0;
+	uint64_t pbf_mib_ = 0;
+	uint32_t cache_topology_ = PYRA_CACHE_ARENA;
 };
 
 } // namespace pyra::test

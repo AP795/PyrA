@@ -46,8 +46,11 @@ int main ( int argc, char **argv )
 		messages = settings->load();
 	}
 	auto window = pyra::test::ViewerWindow( settings ? settings->image_directory() : QString{} );
-	if (settings)
+	if (settings) {
 		window.set_view_halo_percent( settings->view_halo_percent() );
+		window.set_slide_report_enabled( settings->slide_report() );
+		window.set_reader_options( settings->reader_options() );
+	}
 	window.show();
 	for (const auto &message : messages) {
 		qWarning().noquote() << message;
@@ -59,6 +62,8 @@ int main ( int argc, char **argv )
 		QObject::connect( &application, &QCoreApplication::aboutToQuit, &window, [&] {
 			settings->session_saved( window.session_for_exit() );
 			settings->set_view_halo_percent( window.view_halo_percent() );
+			settings->set_slide_report( window.slide_report_enabled() );
+			settings->set_reader_options( window.reader_options() );
 			auto error = QString{};
 			if (!settings->save_status( &error ))
 				qWarning().noquote() << error;
@@ -66,7 +71,7 @@ int main ( int argc, char **argv )
 		const auto image = settings->startup_image( arguments.size() == 2 ? arguments[1] : QString{} );
 		if (!image.isEmpty())
 			QTimer::singleShot( 0, &window, [&window, image, saved = settings->recording()] {
-				window.open( image, pyra::test::reader_options(), saved );
+				window.open( image, window.reader_options(), saved );
 			} );
 	}
 	const auto code = application.exec();

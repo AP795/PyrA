@@ -8,17 +8,25 @@
 #include "generate_wsi_dialog.h"
 #include "minimap.h"
 #include "open_wsi_dialog.h"
+#include "settings_dialog.h"
 #include "test_fixture.h"
 #include "viewer_settings.h"
 #include "viewport.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDebug>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -26,6 +34,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -47,6 +56,8 @@ namespace {
 
 // Resolution of the generation progress bar.
 constexpr auto kGenerateProgressSteps = 1000;
+// The slide report's caches: the reader context's two.
+const auto kReportCaches = std::vector<std::string>{ "TBF (compressed)", "PBF (decoded)" };
 
 } // namespace
 
@@ -87,6 +98,9 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	planes_ = new QComboBox( toolbar );
 	planes_->setAccessibleName( tr( "Channel and focal plane" ) );
 	planes_->setToolTip( tr( "Channel, focal-plane Z, and available pyramid levels" ) );
+// Resized to each slide's labels; the default fixes the width at first show, when
+// the list is still empty, and elides every label.
+	planes_->setSizeAdjustPolicy( QComboBox::AdjustToContents );
 	toolbar->addWidget( planes_ );
 	halo_ = new QSpinBox( toolbar );
 	halo_->setObjectName( QStringLiteral( "viewHalo" ) );
@@ -106,6 +120,12 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	stop_->setToolTip( tr( "Stop recording, or cancel replay after the current render" ) );
 	replay_ = toolbar->addAction( tr( "Replay" ) );
 	replay_->setToolTip( tr( "Replay exact recorded requests, preserving existing cache state" ) );
+	toolbar->addSeparator();
+// The gear of the web viewer's Settings button, as text (U+2699, text presentation).
+	settings_ = toolbar->addAction( QString( QChar( 0x2699 ) ) + QChar( 0xFE0E ) );
+	settings_->setObjectName( QStringLiteral( "settings" ) );
+	settings_->setToolTip( tr( "Settings: cache sizes and type, cache resets, slide report" ) );
+	clock_.start();
 	auto *dock = new QDockWidget( tr( "Inspector / performance" ), this );
 	auto *splitter = new QSplitter( Qt::Vertical, dock );
 	inspector_ = dock;
@@ -143,7 +163,8 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	report_->setAccessibleName( tr( "Performance report" ) );
 	report_->setPlainText( tr( "Record → navigate → Stop → Replay\n\n"
 		"Choose PyrA native or OpenSlide in Open WSI. Reopen the same WSI with the other reader "
-		"to replay the same recording. Opening a different WSI clears it.\n"
+		"to replay the same recording. The recording is kept across slides and restarts; "
+		"Replay is available on any slide that holds the recorded views.\n"
 		"Replay retains current caches and excludes painting from render timing." ) );
 	splitter->setSizes( { fontMetrics().lineSpacing() * 14,
 		fontMetrics().lineSpacing() * 11, fontMetrics().lineSpacing() * 14 } );
@@ -166,9 +187,19 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	connect( &debounce_, &QTimer::timeout, this, &ViewerWindow::schedule_render );
 	connect( viewport_, &Viewport::view_changed, this, [this] {
 		minimap_->set_view( viewport_->view_rect() );
+		report_action();
 		if (!debounce_.isActive())
 			debounce_.start();
 	} );
+	connect( viewport_, &Viewport::frame_shown, this, [this] {
+		if (!report_frame_pending_)
+			return;
+		report_frame_pending_ = false;
+		const auto view = current_view();
+		slide_report_.shown( displayed_request_ && view && view_request_is_covered( *displayed_request_, *view ),
+			now_ms() );
+	} );
+	connect( settings_, &QAction::triggered, this, &ViewerWindow::settings_dialog );
 	connect( minimap_, &Minimap::center_requested, viewport_, &Viewport::center_on );
 	connect( open_, &QAction::triggered, this, [this] { open_dialog( reader_options_.backend ); } );
 	connect( generate_, &QAction::triggered, this, &ViewerWindow::generate_dialog );
@@ -189,6 +220,7 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	} );
 // A new halo size applies at once: the shown image is re-rendered with it.
 	connect( halo_, &QSpinBox::valueChanged, this, [this] {
+		report_action();
 		displayed_request_.reset();
 		if (!debounce_.isActive())
 			debounce_.start();
@@ -231,7 +263,7 @@ void ViewerWindow::report_message ( const QString &message )
 }
 
 
-ViewerRecording ViewerWindow::session_for_exit ()
+ViewerSession ViewerWindow::session_for_exit ()
 {
 // Main-thread shutdown barrier. Undispatched navigation is discarded, while
 // already queued open/record/render/stop operations precede this snapshot.
@@ -241,11 +273,12 @@ ViewerRecording ViewerWindow::session_for_exit ()
 	++generation_;
 	overview_generation_.store( generation_, std::memory_order_relaxed );
 	evaluator_->cancel_replay();
-	auto saved = ViewerRecording{};
+	auto saved = ViewerSession{};
 	QMetaObject::invokeMethod( worker_, [engine = evaluator_, &saved] {
 		(void)engine->stop();
-		saved = engine->recording();
+		saved.recording = engine->recording();
 	}, Qt::BlockingQueuedConnection );
+	saved.image = plane_info_.empty() ? QString{} : last_loaded_image_;
 	return saved;
 }
 
@@ -263,7 +296,7 @@ void ViewerWindow::update_controls ()
 	minimap_->setEnabled( ready );
 	record_->setEnabled( ready && !recording_ );
 	stop_->setEnabled( recording_ || replaying_ );
-	replay_->setEnabled( ready && !recording_ && recorded_count_ > 0 );
+	replay_->setEnabled( ready && !recording_ && recorded_count_ > 0 && recording_fits_ );
 	busy_->setVisible( generating_ ||
 		( !replaying_ && ( opening_ || overview_loading_ || rendering_ || stopping_ ) ) );
 }
@@ -319,6 +352,7 @@ void ViewerWindow::select_plane ( int index, bool preserve_view )
 				return;
 			overview_loading_ = false;
 			cache_usage_->set_usage( usage );
+			sample_caches( usage );
 			if (overview.incomplete) {
 				overview.image = {};
 				if (overview.error.isEmpty())
@@ -416,10 +450,13 @@ void ViewerWindow::open ( const QString &path, pyra_backend backend )
 }
 
 
-void ViewerWindow::open ( const QString &path, const pyra_context_options &options, const ViewerRecording &saved )
+void ViewerWindow::open ( const QString &path, const pyra_context_options &options, const ViewerRecording &saved,
+	bool keep_view )
 {
 	if (closing_ || opening_ || recording_ || replaying_ || stopping_)
 		return;
+	if (!saved.requests.empty())
+		saved_recording_ = saved;
 	opening_ = true;
 	displayed_request_.reset();
 	active_request_.reset();
@@ -432,19 +469,25 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 	overview_generation_.store( generation, std::memory_order_relaxed );
 	statusBar()->showMessage( tr( "Opening %1…" ).arg( path ) );
 	update_controls();
-	QMetaObject::invokeMethod( worker_, [this, path, generation, options, saved] {
+// The open slide closes when the new one opens: a failed open keeps it.
+	const auto open_ms = now_ms();
+	const auto kept_plane = keep_view ? planes_->currentIndex() : -1;
+	QMetaObject::invokeMethod( worker_, [this, path, generation, options, saved = saved_recording_, open_ms, kept_plane] {
 		auto info = evaluator_->open( path, options );
 		auto restored = QString{};
 		if (info.error.isEmpty() && !saved.requests.empty()) {
 			const auto error = evaluator_->restore_recording( saved );
 			info.recorded = evaluator_->recorded().size();
-			restored = error.isEmpty() ? tr( "Restored %1 recorded requests. Replay is available." )
-				.arg( qulonglong( info.recorded ) ) : tr( "Saved recording was not restored: %1" ).arg( error );
+			info.recording_mismatch = evaluator_->recording_mismatch();
+			restored = error.isEmpty() ? tr( "Restored %1 recorded requests (recorded on %2)." )
+				.arg( qulonglong( info.recorded ) ).arg( saved.source )
+				: tr( "Saved recording was not restored: %1" ).arg( error );
 			if (!error.isEmpty())
 				qWarning().noquote() << restored;
 		}
 		const auto usage = evaluator_->cache_usage();
-		QMetaObject::invokeMethod( this, [this, info = std::move( info ), generation, path, options, restored, usage] {
+		QMetaObject::invokeMethod( this, [this, info = std::move( info ), generation, path, options, restored, usage,
+			open_ms, kept_plane] {
 			if (generation != generation_)
 				return;
 			opening_ = false;
@@ -462,23 +505,35 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 					planes_->clear();
 					for (const auto &plane : info.planes)
 						planes_->addItem( plane.label );
-					planes_->setCurrentIndex( info.default_plane_index );
+					planes_->setCurrentIndex( kept_plane >= 0 && kept_plane < planes_->count() ? kept_plane
+						: info.default_plane_index );
 				}
 				reader_options_ = options;
+				saved_recording_ = {};
 				recorded_count_ = info.recorded;
-				const auto message = tr( "Opened with %1 in %2 ms. %3 recorded requests retained." )
-					.arg( info.backend ).arg( info.open_ms, 0, 'f', 3 ).arg( qulonglong( info.recorded ) );
-				if (!info.recording_preserved)
+				recording_fits_ = info.recording_mismatch.isEmpty();
+				const auto message = tr( "Opened with %1 in %2 ms." ).arg( info.backend ).arg( info.open_ms, 0, 'f', 3 );
+				const auto fit = info.recorded == 0 ? QString{} : recording_fits_
+					? tr( "%1 recorded requests fit this slide; Replay is available." ).arg( qulonglong( info.recorded ) )
+					: tr( "%1 recorded requests do not fit this slide: %2. Replay is disabled; the recording is kept." )
+						.arg( qulonglong( info.recorded ) ).arg( info.recording_mismatch );
+				if (QFileInfo( path ).absoluteFilePath() != last_loaded_image_)
 					report_->clear();
+				if (slide_report_.is_open())
+					finish_report( open_ms, false );
+				slide_report_.opened( QFileInfo( path ).absoluteFilePath().toStdString(), open_ms, kReportCaches );
+				sample_caches( usage );
 				report_->appendPlainText( message );
 				report_->appendPlainText( reader_settings_text( reader_options_ ) );
 				if (!restored.isEmpty())
 					report_->appendPlainText( restored );
-				qInfo().noquote() << path << ':' << message;
+				if (!fit.isEmpty())
+					report_->appendPlainText( fit );
+				qInfo().noquote() << path << ':' << message << fit;
 				last_loaded_image_ = QFileInfo( path ).absoluteFilePath();
 				plane_info_ = info.planes;
 				setWindowTitle( tr( "Pyra — %1 — %2" ).arg( info.backend, path ) );
-				select_plane( planes_->currentIndex() );
+				select_plane( planes_->currentIndex(), kept_plane >= 0 );
 			}
 			update_controls();
 		} );
@@ -486,18 +541,172 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 }
 
 
-void ViewerWindow::schedule_render ()
+// The view the viewport shows now, as a render request at the size the viewer
+// renders it (kMaxRenderEdge caps the output on each axis).
+std::optional<RenderRequest> ViewerWindow::current_view () const
 {
 	const auto index = planes_->currentIndex();
-	if (closing_ || opening_ || replaying_ || stopping_ || index < 0 ||
-		std::size_t( index ) >= plane_info_.size())
-		return;
+	if (index < 0 || std::size_t( index ) >= plane_info_.size())
+		return std::nullopt;
 	auto output = viewport_->size();
 	if (output.width() > kMaxRenderEdge || output.height() > kMaxRenderEdge)
 		output.scale( kMaxRenderEdge, kMaxRenderEdge, Qt::KeepAspectRatio );
 	const auto mpp = viewport_->mpp() * std::max(
 		double( viewport_->width() ) / output.width(), double( viewport_->height() ) / output.height() );
-	const auto view = RenderRequest{ viewport_->view_rect(), mpp, plane_info_[index].plane };
+	return RenderRequest{ viewport_->view_rect(), mpp, plane_info_[index].plane };
+}
+
+
+double ViewerWindow::now_ms () const
+{
+	return double( clock_.nsecsElapsed() ) / 1e6;
+}
+
+
+// A user action: served when the displayed complete frame covers its view.
+// Replayed requests move no view and are not actions.
+void ViewerWindow::report_action ()
+{
+	if (opening_ || replaying_ || closing_ || !slide_report_.is_open())
+		return;
+	const auto view = current_view();
+	slide_report_.action( displayed_request_ && view && view_request_is_covered( *displayed_request_, *view ),
+		now_ms() );
+}
+
+
+// The reader context's caches, in kReportCaches order. A figure the backend
+// does not keep (OpenSlide) leaves its cache unsampled or its hits unknown.
+void ViewerWindow::sample_caches ( const CacheUsage &usage )
+{
+	if (!usage.stats || !slide_report_.is_open())
+		return;
+	const auto &stats = *usage.stats;
+	const auto sample = [this] ( std::size_t index, uint64_t used, uint64_t cap, uint64_t hits, uint64_t misses ) {
+		if (used == PYRA_STAT_UNAVAILABLE)
+			return;
+		const auto known = hits != PYRA_STAT_UNAVAILABLE && misses != PYRA_STAT_UNAVAILABLE;
+		slide_report_.cache( index, { used, cap, known ? hits : 0, known ? misses : 0, known } );
+	};
+	sample( 0, stats.compressed_cache_used_bytes, usage.options.compressed_cache_bytes,
+		stats.compressed_cache_hits, stats.compressed_cache_misses );
+	sample( 1, stats.decoded_cache_used_bytes, usage.options.decoded_cache_bytes,
+		stats.decoded_cache_hits, stats.decoded_cache_misses );
+}
+
+
+// The open slide's report goes to the log and the Inspector; with the setting
+// on it is also shown, modal when the viewer exits (`wait`).
+void ViewerWindow::finish_report ( double t_ms, bool wait )
+{
+	const auto text = QString::fromStdString( slide_report_.text( t_ms ) );
+	slide_report_.close();
+	last_slide_report_ = text;
+	qInfo().noquote() << text;
+	report_->appendPlainText( text );
+	if (!slide_report_enabled_)
+		return;
+	auto *dialog = new QDialog( this );
+	dialog->setAttribute( Qt::WA_DeleteOnClose );
+	dialog->setObjectName( QStringLiteral( "slideReport" ) );
+	dialog->setWindowTitle( tr( "Slide report" ) );
+	auto *layout = new QVBoxLayout( dialog );
+	auto *body = new QPlainTextEdit( text, dialog );
+	body->setReadOnly( true );
+	body->setLineWrapMode( QPlainTextEdit::NoWrap );
+	body->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
+	const auto metrics = QFontMetrics( body->font() );
+	const auto lines = text.split( QLatin1Char( '\n' ) );
+	auto widest = 0;
+	for (const auto &line : lines)
+		widest = std::max( widest, metrics.horizontalAdvance( line ) );
+	body->setMinimumSize( widest + 4 * metrics.averageCharWidth(), int( lines.size() + 2 ) * metrics.lineSpacing() );
+	auto *buttons = new QDialogButtonBox( QDialogButtonBox::Close, dialog );
+	auto *copy = buttons->addButton( tr( "Copy" ), QDialogButtonBox::ActionRole );
+	connect( copy, &QPushButton::clicked, dialog, [text] { QGuiApplication::clipboard()->setText( text ); } );
+	connect( buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject );
+	layout->addWidget( body );
+	layout->addWidget( buttons );
+	if (wait)
+		dialog->exec();
+	else
+		dialog->show();
+}
+
+
+// Settings, as in the web viewer: a new size or type reopens the open slide
+// with every cache empty, keeping the view; otherwise the checked caches are
+// reset in place. Without a slide they apply to the next open.
+void ViewerWindow::settings_dialog ()
+{
+	const auto slide_open = !plane_info_.empty() && !opening_ && !last_loaded_image_.isEmpty();
+	auto dialog = SettingsDialog( reader_options_, slide_report_enabled_, slide_open, this );
+	if (dialog.exec() != QDialog::Accepted)
+		return;
+	const auto choice = dialog.choice();
+	slide_report_enabled_ = choice.slide_report;
+	const auto &next = choice.options;
+	const auto resized = next.compressed_cache_bytes != reader_options_.compressed_cache_bytes ||
+		next.decoded_cache_bytes != reader_options_.decoded_cache_bytes ||
+		next.cache_topology != reader_options_.cache_topology;
+	reader_options_.compressed_cache_bytes = next.compressed_cache_bytes;
+	reader_options_.decoded_cache_bytes = next.decoded_cache_bytes;
+	reader_options_.cache_topology = next.cache_topology;
+	if (resized) {
+		if (slide_open)
+			open( last_loaded_image_, reader_options_, {}, true );
+		return;
+	}
+	clear_caches( choice.resets );
+}
+
+
+// The checked caches emptied on the worker; the report carries the hits so far.
+void ViewerWindow::clear_caches ( uint32_t caches )
+{
+	if (!caches || opening_ || closing_)
+		return;
+	const auto generation = generation_;
+	QMetaObject::invokeMethod( worker_, [this, caches, generation] {
+		const auto before = evaluator_->cache_usage();
+		const auto cleared = evaluator_->clear_cache( caches );
+		const auto after = evaluator_->cache_usage();
+		QMetaObject::invokeMethod( this, [this, caches, generation, before, after, cleared] {
+			if (generation != generation_)
+				return;
+			if (!cleared) {
+				report_message( tr( "Caches not reset." ) );
+				return;
+			}
+			sample_caches( before );
+			if (caches & PYRA_CACHE_COMPRESSED)
+				slide_report_.cache_reset( 0 );
+			if (caches & PYRA_CACHE_DECODED)
+				slide_report_.cache_reset( 1 );
+			cache_usage_->set_usage( after );
+			sample_caches( after );
+			report_message( tr( "Caches reset; their hit counts restart." ) );
+		} );
+	} );
+}
+
+
+void ViewerWindow::closeEvent ( QCloseEvent *event )
+{
+	if (slide_report_.is_open())
+		finish_report( now_ms(), true );
+	QMainWindow::closeEvent( event );
+}
+
+
+void ViewerWindow::schedule_render ()
+{
+	if (closing_ || opening_ || replaying_ || stopping_)
+		return;
+	const auto current = current_view();
+	if (!current)
+		return;
+	const auto view = *current;
 	latest_view_ = view;
 	if (( displayed_request_ && !view_request_needs_refresh( *displayed_request_, view ) ) ||
 		( active_request_ && !view_request_needs_refresh( *active_request_, view ) )) {
@@ -532,6 +741,7 @@ void ViewerWindow::dispatch_render ()
 			active_request_.reset();
 			if (generation == generation_ && !opening_ && !replaying_) {
 				cache_usage_->set_usage( usage );
+				sample_caches( usage );
 				recorded_count_ = count;
 				if (frame.incomplete && latest_view_ && frame.request.plane == latest_view_->plane &&
 					frame.request.mpp == latest_view_->mpp && frame.request.xywh != latest_view_->xywh) {
@@ -548,8 +758,10 @@ void ViewerWindow::dispatch_render ()
 					!view_request_is_covered( frame.request, *latest_view_ );
 				if (!frame.image.isNull() && !keep_displayed) {
 					viewport_->set_frame( frame.image, frame.request.xywh );
-					if (!frame.incomplete && frame.error.isEmpty())
+					if (!frame.incomplete && frame.error.isEmpty()) {
 						displayed_request_ = frame.request;
+						report_frame_pending_ = true;
+					}
 				}
 				statusBar()->showMessage( tr( "%1 ms | %2 × %3 px | %4 µm/px | recorded: %5%6%7" )
 					.arg( frame.render_ms, 0, 'f', 3 ).arg( frame.output.width() )
@@ -584,6 +796,7 @@ void ViewerWindow::record ()
 	displayed_request_.reset();
 	active_request_.reset();
 	recorded_count_ = 0;
+	recording_fits_ = true;
 	QMetaObject::invokeMethod( worker_, [engine = evaluator_] { engine->record(); } );
 	report_->setPlainText( tr( "Recording actual render calls.\nNavigate, then press Stop.\n"
 		"Every call retains metric xywh, mpp, channel and Z; dimensions follow from mpp." ) );

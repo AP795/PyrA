@@ -5,7 +5,7 @@
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
 
 add_library(pyra_gui_support STATIC render_evaluator.cpp fixture_client.cpp viewer_logging.cpp viewer_recording.cpp viewer_settings.cpp)
-target_link_libraries(pyra_gui_support PUBLIC Pyra::pyra Qt6::Gui)
+target_link_libraries(pyra_gui_support PUBLIC Pyra::pyra pyra_pvue Qt6::Gui)
 target_include_directories(pyra_gui_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(pyra_gui_support PRIVATE PYRA_GUI_IMAGE_DIRECTORY="${PYRA_VIEWER_IMAGE_DIRECTORY}")
 
@@ -14,7 +14,7 @@ target_link_libraries(pyra_fixture_writer PRIVATE pyra_core Qt6::Core)
 
 add_executable(PyrA_Desktop_Viewer main.cpp viewer_window.cpp viewer_window.h
 	viewport.cpp viewport.h minimap.cpp minimap.h open_wsi_dialog.cpp open_wsi_dialog.h
-	generate_wsi_dialog.cpp generate_wsi_dialog.h pyra.qrc)
+	generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h pyra.qrc)
 target_sources(PyrA_Desktop_Viewer PRIVATE cache_usage_widget.cpp cache_usage_widget.h)
 set_target_properties(PyrA_Desktop_Viewer PROPERTIES AUTOMOC ON AUTORCC ON)
 target_compile_definitions(PyrA_Desktop_Viewer PRIVATE PYRA_GUI_LOG_DIRECTORY="${PROJECT_BINARY_DIR}/logs")
@@ -72,7 +72,7 @@ if(BUILD_TESTING)
 		ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 40)
 	add_executable(pyra_viewer_behavior_test viewer_behavior_test.cpp viewer_window.cpp
 		viewport.cpp viewport.h minimap.cpp minimap.h open_wsi_dialog.cpp open_wsi_dialog.h
-		generate_wsi_dialog.cpp generate_wsi_dialog.h)
+		generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h)
 	target_sources(pyra_viewer_behavior_test PRIVATE cache_usage_widget.cpp cache_usage_widget.h)
 	set_target_properties(pyra_viewer_behavior_test PROPERTIES AUTOMOC ON)
 	target_link_libraries(pyra_viewer_behavior_test PRIVATE pyra_gui_support Qt6::Widgets)

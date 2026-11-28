@@ -28,9 +28,6 @@ private:
 	pyra_context_options options_;
 	QLineEdit *path_ = nullptr;
 	QComboBox *backend_ = nullptr;
-	QComboBox *cache_topology_ = nullptr;
-	QSpinBox *tbf_ = nullptr;
-	QSpinBox *pbf_ = nullptr;
 	QSpinBox *threads_ = nullptr;
 	QLabel *policy_ = nullptr;
 };

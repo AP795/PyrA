@@ -5,7 +5,8 @@
 // Pvue's page side, a classic script defining globalThis.Pvue:
 // - the frame rules every viewer uses: a view plus its halo band (haloRequest),
 //   and when a prepared frame still serves a view (servesView, needsRender);
-// - PvueClient, which drives the browser client (pvue_worker.js) for one slide.
+// - PvueClient, which drives the browser client (pvue_worker.js) for one slide;
+// - SlideReport, the report a viewer shows when a slide closes (../slide_report.h).
 // Views are requests {epoch, generation, plane, display, x, y, width, height,
 // mpp} in microns; `display` asks for the display view around `plane` (a
 // channel composite where the slide has one).
@@ -163,5 +164,122 @@ class PvueClient {
 	}
 }
 
-global.Pvue = {haloRequest, servesView, needsRender, fillTemplate, viewKey, PvueClient};
+// What a viewer reports when a slide closes: the JS twin of Pvue's C++
+// SlideReport (slide_report.h), which defines it; both write the same text from
+// the same events. Times are milliseconds (performance.now()); the caches are
+// the caller's, named at open. Figures use integer arithmetic so that the
+// digits match the C++ ones.
+const kBytesPerMiB = 1024 * 1024;
+const kWaitPercentile = 95;
+const kColumnGap = '   ';
+
+const roundMs = ms => Math.floor(ms + 0.5);
+const grouped = value => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const tenths = value => `${Math.floor(value / 10)}.${value % 10}`;
+
+function duration(ms) {
+	const seconds = Math.floor(Math.max(ms, 0) / 1000);
+	if (seconds < 60) return `${seconds} s`;
+	if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+	return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min`;
+}
+
+function hitsCell(last, hits, misses) {
+	if (!last) return '-';
+	if (!last.capBytes) return 'off';
+	if (last.hitsKnown === false) return 'n/a';
+	const lookups = hits + misses;
+	if (!lookups) return 'no lookups';
+	return `${tenths(Math.floor(1000 * hits / lookups))}% (${grouped(hits)} / ${grouped(misses)})`;
+}
+
+function peakCell(last, peak) {
+	if (!last) return '-';
+	if (!last.capBytes) return 'off';
+	const cap = last.capBytes;
+	const mib = bytes => tenths(Math.floor((bytes * 10 + kBytesPerMiB / 2) / kBytesPerMiB));
+	return `${mib(peak)} / ${mib(cap)} MiB (${tenths(Math.floor((peak * 1000 + Math.floor(cap / 2)) / cap))}%)`;
+}
+
+class SlideReport {
+	constructor() { this.open = false; this.caches = []; }
+
+	opened(path, t, names = []) {
+		Object.assign(this, {path, openedAt: t, open: true, caches: [], waits: [], firstDisplay: null,
+			waitStart: 0, actions: 0, served: 0, waiting: false});
+		for (const name of names) this.addCache(name);
+	}
+
+	isOpen() { return this.open; }
+	close() { this.open = false; }
+
+	// A cache that appears after the open; its index follows the declared ones.
+	addCache(name) {
+		this.caches.push({name, last: null, peakBytes: 0, carriedHits: 0, carriedMisses: 0});
+		return this.caches.length - 1;
+	}
+
+	action(covered, t) {
+		if (!this.open || this.firstDisplay === null) return;
+		++this.actions;
+		if (covered) {
+			++this.served;
+			if (this.waiting) { this.waits.push(t - this.waitStart); this.waiting = false; }
+		} else if (!this.waiting) {
+			this.waiting = true;
+			this.waitStart = t;
+		}
+	}
+
+	shown(coversCurrent, t) {
+		if (!this.open || !coversCurrent) return;
+		if (this.firstDisplay === null) { this.firstDisplay = t - this.openedAt; return; }
+		if (this.waiting) { this.waits.push(t - this.waitStart); this.waiting = false; }
+	}
+
+	// sample: {usedBytes, capBytes, hits, misses, hitsKnown}.
+	cache(index, sample) {
+		const cache = this.open && this.caches[index];
+		if (!cache) return;
+		cache.last = {...sample};
+		cache.peakBytes = Math.max(cache.peakBytes, sample.usedBytes);
+	}
+
+	// The cache's counts restart: those so far are carried into the report.
+	cacheReset(index) {
+		const cache = this.open && this.caches[index];
+		if (!cache?.last) return;
+		cache.carriedHits += cache.last.hits;
+		cache.carriedMisses += cache.last.misses;
+		cache.last.hits = cache.last.misses = 0;
+	}
+
+	text(t) {
+		const lines = [`Slide report: ${this.path} (open ${duration(t - this.openedAt)})`,
+			this.firstDisplay === null ? 'Open → first display: none' : `Open → first display: ${roundMs(this.firstDisplay)} ms`,
+			`Display after a user action: ${grouped(this.actions)} actions, ${grouped(this.served)} served from the shown image`];
+		const unfinished = this.waiting ? ', 1 unfinished' : '';
+		if (!this.waits.length) lines.push(`  no waits${unfinished}`);
+		else {
+			const sorted = [...this.waits].sort((a, b) => a - b);
+			const n = sorted.length;
+			const mean = this.waits.reduce((sum, wait) => sum + wait, 0) / n;
+			const median = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+			const rank = Math.floor((kWaitPercentile * n + 99) / 100);
+			lines.push(`  ${grouped(n)} waits: mean ${roundMs(mean)} ms, median ${roundMs(median)} ms, ` +
+				`p${kWaitPercentile} ${roundMs(sorted[rank - 1])} ms, max ${roundMs(sorted[n - 1])} ms${unfinished}`);
+		}
+		if (this.caches.length) {
+			const rows = [['Cache', 'Hits', 'Peak'], ...this.caches.map(cache => [cache.name,
+				hitsCell(cache.last, cache.carriedHits + (cache.last?.hits ?? 0), cache.carriedMisses + (cache.last?.misses ?? 0)),
+				peakCell(cache.last, cache.peakBytes)])];
+			const widths = [0, 1].map(column => Math.max(...rows.map(row => row[column].length)));
+			for (const row of rows)
+				lines.push(`  ${row[0].padEnd(widths[0])}${kColumnGap}${row[1].padEnd(widths[1])}${kColumnGap}${row[2]}`);
+		}
+		return lines.join('\n');
+	}
+}
+
+global.Pvue = {haloRequest, servesView, needsRender, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);

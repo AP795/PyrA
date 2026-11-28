@@ -264,6 +264,18 @@ transfer.
   OpenSlide keeps its own cache: only its PBF size applies. The browser column
   needs a running client; each browser cache is at most `kClientCacheMaxMiB`
   (768 MiB, so both fit the client's 2 GB memory).
+- **Slide report.** Settings also has **Show a slide report when a slide is
+  closed** (`pyra.slideReport`). With it on, opening another slide, or reopening
+  this one after a cache change or an analysis, shows the closed slide's report
+  (Pvue's `SlideReport`, `pvue_view.js`): the time from the open to the first
+  display, the waits for the display after a user action (one the shown frame
+  does not cover; the wait ends when a complete frame covering the current view
+  is drawn) with their mean, median, p95 and maximum, and the hit ratio and peak
+  occupation of the server's TBF and PBF and the browser's. The caches are read
+  by the 1 s refresh and once more (at most 500 ms) before the slide closes;
+  the browser rows are those of the last refresh. A cache reset keeps the hits
+  counted so far. A closing tab cannot show a dialog: the report is kept
+  (`pyra.slideReport.pending`) and shown at the next start.
 - **Side panel.** Drag the bar between the image and the panel (or focus it and
   use the arrow keys) to resize the panel; double-click it for the default
   360 px. The minimap grows with it. This browser remembers the width

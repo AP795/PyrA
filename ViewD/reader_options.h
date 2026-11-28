@@ -9,6 +9,9 @@
 namespace pyra::test {
 
 inline constexpr auto kBytesPerMiB = uint64_t{ 1024 } * 1024;
+// The largest TBF or PBF the Settings dialog and the status file accept, as in
+// the web viewer's Settings.
+inline constexpr auto kCacheMaxMiB = 1048576;
 
 inline pyra_context_options reader_options ( pyra_backend backend = PYRA_BACKEND_NATIVE )
 {

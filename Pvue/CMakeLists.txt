@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: MIT
 
 # Pvue: the display layer viewers share above the reader - which planes make the
-# picture and how they become RGBA8 (view_compose), the browser client (wasm/,
+# picture and how they become RGBA8 (view_compose), what a viewer reports when a
+# slide closes (slide_report, twinned in web/pvue_view.js), the browser client (wasm/,
 # web/) and what a server feeding it agrees on (pvue_http.h). It reads pixels
 # through the public C API only; Core's internal headers supply the composition
 # rule (compose_rgb_from_channels), header-only.
 
-add_library(pyra_pvue STATIC view_compose.cpp view_compose.h display_rgba.h pvue_http.h)
+add_library(pyra_pvue STATIC view_compose.cpp view_compose.h slide_report.cpp slide_report.h display_rgba.h
+	pvue_http.h)
 target_compile_features(pyra_pvue PUBLIC cxx_std_20)
 target_link_libraries(pyra_pvue PUBLIC Pyra::pyra)
 target_include_directories(pyra_pvue PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -24,7 +26,8 @@ endif()
 if(EMSCRIPTEN)
 	add_subdirectory(wasm)
 elseif(BUILD_TESTING)
-	add_executable(pyra_pvue_test tests/view_compose_test.cpp tests/render_display_test.cpp)
+	add_executable(pyra_pvue_test tests/view_compose_test.cpp tests/render_display_test.cpp
+		tests/slide_report_test.cpp)
 	target_link_libraries(pyra_pvue_test PRIVATE pyra_pvue)
 	target_include_directories(pyra_pvue_test PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_INCLUDE_DIRECTORIES>)
 	target_compile_definitions(pyra_pvue_test PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_COMPILE_DEFINITIONS>)

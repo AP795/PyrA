@@ -15,7 +15,13 @@
 namespace pyra::test {
 namespace {
 
-constexpr auto kRecordingVersion = 1;
+// Version 2 dropped the source size and modification time: a recording fits a
+// slide by what it showed, not by its file.
+constexpr auto kRecordingVersion = 2;
+// Margin, in output pixels of each request, by which the part of a recorded
+// view on the recorded slide may pass a new slide's plane edge: a difference
+// under one output pixel does not show.
+constexpr auto kFitMarginPixels = 1.0;
 
 QJsonArray rectangle_json ( const QRectF &rect )
 {
@@ -40,11 +46,28 @@ bool read_rectangle ( const QJsonValue &value, QRectF *rect )
 bool read_plane ( const QJsonObject &object, PlaneSelection *plane )
 {
 	if (!object["channel"].isString() || !object["z"].isDouble() ||
-		!std::isfinite( object["z"].toDouble() ))
+		!std::isfinite( object["z"].toDouble() ) || ( object.contains( "display" ) && !object["display"].isBool() ))
 		return false;
 	plane->channel = object["channel"].toString();
 	plane->zlevel = object["z"].toDouble();
+	plane->display = object["display"].toBool();
 	return true;
+}
+
+
+const PlaneInfo *find_plane ( const std::vector<PlaneInfo> &planes, const PlaneSelection &plane )
+{
+	const auto found = std::find_if( planes.begin(), planes.end(), [&plane] ( const auto &info ) {
+		return info.plane == plane;
+	} );
+	return found == planes.end() ? nullptr : &*found;
+}
+
+
+QString plane_name ( const PlaneSelection &plane )
+{
+	return QStringLiteral( "\"%1\" z=%2" ).arg( plane.channel.isEmpty() ? QStringLiteral( "Default" ) : plane.channel )
+		.arg( plane.zlevel );
 }
 
 } // namespace
@@ -66,15 +89,13 @@ QByteArray encode_recording ( const ViewerRecording &recording )
 	auto planes = QJsonArray{};
 	for (const auto &plane : recording.planes)
 		planes.append( QJsonObject{ { "channel", plane.plane.channel }, { "z", plane.plane.zlevel },
-			{ "bounds", rectangle_json( plane.bounds ) }, { "mpp", double( plane.native_mpp ) },
+			{ "display", plane.plane.display }, { "bounds", rectangle_json( plane.bounds ) }, { "mpp", double( plane.native_mpp ) },
 			{ "format", int( plane.pixel_format ) }, { "z-is-index", plane.z_is_index } } );
 	auto requests = QJsonArray{};
 	for (const auto &request : recording.requests)
 		requests.append( QJsonObject{ { "channel", request.plane.channel }, { "z", request.plane.zlevel },
-			{ "rect", rectangle_json( request.xywh ) }, { "mpp", request.mpp } } );
+			{ "display", request.plane.display }, { "rect", rectangle_json( request.xywh ) }, { "mpp", request.mpp } } );
 	return QJsonDocument( QJsonObject{ { "version", kRecordingVersion }, { "source", recording.source },
-		{ "size", QString::number( recording.source_size ) },
-		{ "modified-ms", QString::number( recording.source_modified_ms ) },
 		{ "planes", planes }, { "requests", requests } } ).toJson( QJsonDocument::Compact );
 }
 
@@ -94,12 +115,8 @@ bool decode_recording ( const QByteArray &data, ViewerRecording *recording, QStr
 	const auto object = document.object();
 	auto result = ViewerRecording{};
 	result.source = object["source"].toString();
-	auto size_ok = false;
-	auto time_ok = false;
-	result.source_size = object["size"].toString().toLongLong( &size_ok );
-	result.source_modified_ms = object["modified-ms"].toString().toLongLong( &time_ok );
 	if (object["version"].toInt( -1 ) != kRecordingVersion || result.source.isEmpty() ||
-		!size_ok || !time_ok || result.source_size < 0 || !object["planes"].isArray() || !object["requests"].isArray())
+		!object["planes"].isArray() || !object["requests"].isArray())
 		return fail();
 	for (const auto &value : object["planes"].toArray()) {
 		const auto item = value.toObject();
@@ -123,7 +140,7 @@ bool decode_recording ( const QByteArray &data, ViewerRecording *recording, QStr
 			return fail();
 		result.requests.push_back( request );
 	}
-	if (!validate_recording( result, result ).isEmpty())
+	if (!validate_recording( result ).isEmpty())
 		return fail();
 	*recording = std::move( result );
 	if (error)
@@ -132,31 +149,46 @@ bool decode_recording ( const QByteArray &data, ViewerRecording *recording, QStr
 }
 
 
-QString validate_recording ( const ViewerRecording &recording, const ViewerRecording &current )
+QString validate_recording ( const ViewerRecording &recording )
 {
-	if (recording.source != current.source || recording.source_size != current.source_size ||
-		recording.source_modified_ms != current.source_modified_ms)
-		return QStringLiteral( "The saved image path, size or modification time differs from the open image." );
-	const auto near = [] ( double a, double b ) {
-		return std::isfinite( a ) && std::isfinite( b ) &&
-			std::abs( a - b ) <= 1e-5 * std::max( { 1.0, std::abs( a ), std::abs( b ) } );
-	};
 	for (const auto &request : recording.requests) {
 		if (!valid_render_request( request ))
 			return QStringLiteral( "A saved render rectangle, MPP or Z value is invalid." );
-		const auto find = [&request] ( const auto &planes ) {
-			return std::find_if( planes.begin(), planes.end(), [&request] ( const auto &plane ) {
-				return plane.plane == request.plane;
-			} );
-		};
-		const auto before = find( recording.planes );
-		const auto after = find( current.planes );
-		if (before == recording.planes.end() || after == current.planes.end() ||
-			before->pixel_format != after->pixel_format || before->z_is_index != after->z_is_index ||
-			!near( before->native_mpp, after->native_mpp ) ||
-			!near( before->bounds.x(), after->bounds.x() ) || !near( before->bounds.y(), after->bounds.y() ) ||
-			!near( before->bounds.width(), after->bounds.width() ) || !near( before->bounds.height(), after->bounds.height() ))
-			return QStringLiteral( "A recorded plane is missing or its pixel format or metric geometry has changed." );
+		if (!find_plane( recording.planes, request.plane ))
+			return QStringLiteral( "A recorded request refers to a plane the recording does not describe." );
+	}
+	return {};
+}
+
+
+QString recording_fits ( const ViewerRecording &recording, const std::vector<PlaneInfo> &planes )
+{
+	const auto span = [] ( const QRectF &rect ) {
+		return QStringLiteral( "(%1, %2)–(%3, %4) µm" ).arg( rect.left(), 0, 'f', 1 ).arg( rect.top(), 0, 'f', 1 )
+			.arg( rect.right(), 0, 'f', 1 ).arg( rect.bottom(), 0, 'f', 1 );
+	};
+	auto number = std::size_t{ 0 };
+	for (const auto &request : recording.requests) {
+		++number;
+		const auto *before = find_plane( recording.planes, request.plane );
+		if (!before)
+			return QStringLiteral( "a recorded request refers to a plane the recording does not describe" );
+		const auto *after = find_plane( planes, request.plane );
+		if (!after)
+			return QStringLiteral( "this slide has no plane %1" ).arg( plane_name( request.plane ) );
+		if (before->z_is_index != after->z_is_index)
+			return QStringLiteral( "plane %1 gives Z as %2 here, as %3 in the recording" ).arg( plane_name( request.plane ),
+				after->z_is_index ? QStringLiteral( "an index" ) : QStringLiteral( "µm" ),
+				before->z_is_index ? QStringLiteral( "an index" ) : QStringLiteral( "µm" ) );
+// Only the part of the view on the recorded slide counts: halo and fit margins
+// beyond it showed nothing there either.
+		const auto shown = request.xywh.intersected( before->bounds );
+		if (shown.isEmpty())
+			continue;
+		const auto margin = kFitMarginPixels * request.mpp;
+		if (!after->bounds.adjusted( -margin, -margin, margin, margin ).contains( shown ))
+			return QStringLiteral( "recorded view %1 showed %2 of plane %3; this slide's plane spans %4" )
+				.arg( qulonglong( number ) ).arg( span( shown ), plane_name( request.plane ), span( after->bounds ) );
 	}
 	return {};
 }

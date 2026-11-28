@@ -28,54 +28,15 @@ double elapsed_ms ( Clock::time_point start )
 }
 
 
-template <typename T>
-int display_sample ( T value, double range )
+// The frame's RGBA8 pixels in an image that owns them: the frame is reused.
+QImage display_image ( const pyra::pvue::Frame &frame )
 {
-	const auto scaled = double( value ) * 255.0 / range;
-	return std::isfinite( scaled ) ? int( std::clamp( scaled, 0.0, 255.0 ) ) : 0;
-}
-
-
-QImage display_image ( const std::vector<unsigned char> &pixels,
-	const pyra_image_layout &layout, double range )
-{
-	if (range == 255 && ( layout.pixel_format == PYRA_PIXEL_RGB8 || layout.pixel_format == PYRA_PIXEL_GRAY8 )) {
-		const auto rgb = layout.pixel_format == PYRA_PIXEL_RGB8;
-		auto image = QImage( int( layout.width ), int( layout.height ),
-			rgb ? QImage::Format_RGB888 : QImage::Format_Grayscale8 );
-		if (image.isNull())
-			return {};
-		const auto row_bytes = size_t( layout.width ) * ( rgb ? 3 : 1 );
-		for (uint32_t y = 0; y < layout.height; ++y)
-			std::memcpy( image.scanLine( int( y ) ), pixels.data() + size_t( y ) * layout.row_stride_bytes, row_bytes );
-		return image;
-	}
-	auto image = QImage( int( layout.width ), int( layout.height ), QImage::Format_RGB32 );
+	auto image = QImage( int( frame.width ), int( frame.height ), QImage::Format_RGBX8888 );
 	if (image.isNull())
 		return {};
-	for (uint32_t y = 0; y < layout.height; ++y) {
-		auto *out = reinterpret_cast<QRgb *>( image.scanLine( int( y ) ) );
-		const auto *row = pixels.data() + size_t( y ) * layout.row_stride_bytes;
-		for (uint32_t x = 0; x < layout.width; ++x) {
-			const auto rgb = layout.pixel_format == PYRA_PIXEL_RGB8 || layout.pixel_format == PYRA_PIXEL_RGB16;
-			int samples[3] = {};
-			for (auto c = 0; c < ( rgb ? 3 : 1 ); ++c) {
-				const auto index = size_t( x ) * ( rgb ? 3 : 1 ) + c;
-				if (layout.pixel_format == PYRA_PIXEL_GRAY16 || layout.pixel_format == PYRA_PIXEL_RGB16) {
-					uint16_t value;
-					std::memcpy( &value, row + index * sizeof( value ), sizeof( value ) );
-					samples[c] = display_sample( value, range );
-				} else if (layout.pixel_format == PYRA_PIXEL_FLOAT32) {
-					float value;
-					std::memcpy( &value, row + index * sizeof( value ), sizeof( value ) );
-					samples[c] = display_sample( value, range );
-				} else {
-					samples[c] = display_sample( row[index], range );
-				}
-			}
-			out[x] = rgb ? qRgb( samples[0], samples[1], samples[2] ) : qRgb( samples[0], samples[0], samples[0] );
-		}
-	}
+	const auto row_bytes = size_t( frame.width ) * 4;
+	for (auto y = 0u; y < frame.height; ++y)
+		std::memcpy( image.scanLine( int( y ) ), frame.rgba.data() + y * row_bytes, row_bytes );
 	return image;
 }
 
@@ -181,17 +142,19 @@ QString ReplayReport::text () const
 		: QStringLiteral( "Rendered size: width %1–%2 px; height %3–%4 px\n" )
 			.arg( minimum_output.width() ).arg( maximum_output.width() )
 			.arg( minimum_output.height() ).arg( maximum_output.height() );
-	return QStringLiteral( "Backend: %1\nOpen: %2 ms\n" )
-		.arg( backend ).arg( open_ms, 0, 'f', 3 ) + reader_settings_text( options ) + output_text +
+	return QStringLiteral( "Recorded on: %1\nBackend: %2\nOpen: %3 ms\n" )
+		.arg( recorded_on.isEmpty() ? QStringLiteral( "N/A" ) : recorded_on, backend ).arg( open_ms, 0, 'f', 3 ) +
+		reader_settings_text( options ) + output_text +
 		QStringLiteral( "Cache lookups during this replay:\n" ) + cache_report_text( options, cache ) + QStringLiteral(
 		"Replay: existing slide/cache state retained\n"
 		"Recorded: %1   Attempted: %2\nFailed: %3   Incomplete: %4\n"
-		"Cancelled: %5\n\nC API render calls (all attempts):\n"
+		"Cancelled: %5\n\nRender calls (all attempts):\n"
 		"Total: %6 ms\nMean: %7 ms\nMedian: %8 ms\nP95: %9 ms\n"
 		"Min / max: %10 / %11 ms\nThroughput: %12 renders/s\n\n"
 		"Replay wall time: %13 ms\n"
-		"C API timing includes backend decoding, sampling, pixel conversion and output copy; "
-		"excludes Qt conversion and painting.\n"
+		"Render timing covers the C API calls (backend decoding, sampling, output copy) and Pvue's display "
+		"conversion, with the R, G and B renders and their composition for a colour view; "
+		"excludes the Qt image copy and painting.\n"
 		"Cache limits apply per context; one C API call at a time.\n"
 		"Opening and the GUI overview/view can warm caches. Reopening resets the library context, "
 		"not the OS file cache.\n%14" )
@@ -252,47 +215,21 @@ OpenInfo RenderEvaluator::open ( const QString &path, const pyra_context_options
 		if (!info.error.isEmpty())
 			return info;
 		const auto canonical = QFileInfo( path ).canonicalFilePath();
-		info.recording_preserved = wsi_ && !canonical.isEmpty() && canonical == path_;
-		if (info.recording_preserved) {
-			for (const auto &request : recorded_) {
-				const auto find = [&request] ( const auto &planes ) {
-					return std::find_if( planes.begin(), planes.end(), [&request] ( const auto &plane ) {
-						return plane.plane == request.plane;
-					} );
-				};
-				const auto before = find( planes_ );
-				const auto after = find( info.planes );
-				const auto near = [] ( double a, double b ) {
-					return std::abs( a - b ) <= 1e-5 * std::max( { 1.0, std::abs( a ), std::abs( b ) } );
-				};
-				if (before == planes_.end() || after == info.planes.end() ||
-					before->pixel_format != after->pixel_format || before->z_is_index != after->z_is_index ||
-					!near( before->native_mpp, after->native_mpp ) ||
-					!near( before->bounds.x(), after->bounds.x() ) ||
-					!near( before->bounds.y(), after->bounds.y() ) ||
-					!near( before->bounds.width(), after->bounds.width() ) ||
-					!near( before->bounds.height(), after->bounds.height() )) {
-					info.error = QStringLiteral( "Cannot compare this recording: the selected backend has "
-						"different planes, pixel formats or metric geometry. The current slide and recording were retained." );
-					return info;
-				}
-			}
-		} else {
-			recorded_.clear();
-		}
 		std::swap( context_, candidate.context_ );
 		std::swap( wsi_, candidate.wsi_ );
 		options_ = options;
 		last_view_level_ = -1;
 		planes_ = std::move( candidate.planes_ );
+		descs_ = std::move( candidate.descs_ );
+		gallery_ = candidate.gallery_;
 		path_ = canonical;
-		const auto file = QFileInfo( canonical );
-		source_size_ = file.size();
-		source_modified_ms_ = file.lastModified().toMSecsSinceEpoch();
 		backend_description_ = info.backend;
 		open_ms_ = info.open_ms;
 		recording_ = false;
+// The recording is kept whatever the slide; it replays only where it fits.
+		mismatch_ = recording_fits( recording(), planes_ );
 		info.recorded = recorded_.size();
+		info.recording_mismatch = mismatch_;
 	} catch (const std::exception &error) {
 		info.error = QString::fromUtf8( error.what() );
 	}
@@ -353,10 +290,50 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 			}
 		}
 	}
-	planes_ = info.planes;
-	if (info.planes.empty())
+	if (info.planes.empty()) {
 		info.error = QStringLiteral( "No renderable image planes were found." );
+		return info;
+	}
+	auto reason = std::string{};
+	if (!pyra::pvue::slide_planes( wsi_, &descs_, &gallery_, &reason )) {
+		info.error = QString::fromStdString( reason );
+		return info;
+	}
+	add_colour_planes( &info );
+	planes_ = info.planes;
 	return info;
+}
+
+
+// The slide's colour composites lead the plane list, one entry per focal plane
+// with its R plane's geometry; the one at the default plane's Z (else the first)
+// becomes the default, as in ViewW.
+void RenderEvaluator::add_colour_planes ( OpenInfo *info ) const
+{
+	const auto around_default = pyra::pvue::display_recipe( descs_, gallery_,
+		info->planes[info->default_plane_index].index );
+	auto colour = std::vector<PlaneInfo>{};
+	auto preferred = 0;
+	for (const auto &composite : pyra::pvue::display_composites( descs_, gallery_ )) {
+		const auto reference = std::find_if( info->planes.begin(), info->planes.end(), [&composite] ( const auto &plane ) {
+			return plane.index == composite.planes.front();
+		} );
+		if (reference == info->planes.end())
+			continue;
+		if (composite.planes == around_default.planes)
+			preferred = int( colour.size() );
+		auto entry = *reference;
+		entry.plane = { QString::fromUtf8( kColourChannel ), reference->plane.zlevel, true };
+		entry.label = QStringLiteral( "%1 | %2" ).arg( QString::fromUtf8( kColourChannel ),
+			reference->label.section( QStringLiteral( " | " ), 1 ) );
+		entry.pixel_format = PYRA_PIXEL_RGB8;
+		entry.max_sample_value = 255;
+		colour.push_back( std::move( entry ) );
+	}
+	if (colour.empty())
+		return;
+	info->planes.insert( info->planes.begin(), colour.begin(), colour.end() );
+	info->default_plane_index = preferred;
 }
 
 
@@ -415,11 +392,13 @@ RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
 	if (recording_ && purpose == RenderPurpose::Viewport)
 		recorded_.push_back( request );
 	try {
-		auto pixels = std::vector<unsigned char>( layout.capacity_bytes );
-		auto buffer = pyra_image_buffer{ sizeof( pyra_image_buffer ), layout.pixel_format,
-			pixels.data(), pixels.size(), layout.row_stride_bytes };
+		const auto recipe = plane->plane.display ? pyra::pvue::display_recipe( descs_, gallery_, plane->index )
+			: pyra::pvue::DisplayRecipe{ pyra::pvue::DisplayKind::None, { plane->index } };
+		const auto view = pyra::pvue::ViewRect{ request.xywh.x(), request.xywh.y(), request.xywh.width(),
+			request.xywh.height(), request.mpp };
+		auto reason = std::string{};
 		const auto start = Clock::now();
-		const auto status = pyra_get_image( wsi_, &native, &buffer, &error );
+		const auto status = pyra::pvue::render_display( wsi_, recipe, view, &frame_, &reason );
 		result.render_ms = elapsed_ms( start );
 		if (purpose == RenderPurpose::Viewport && options_.backend == PYRA_BACKEND_NATIVE) {
 			auto usage = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
@@ -428,9 +407,9 @@ RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
 		}
 		result.incomplete = status == PYRA_INCOMPLETE;
 		if (status != PYRA_OK && status != PYRA_INCOMPLETE) {
-			result.error = QString::fromUtf8( error.message );
+			result.error = QString::fromStdString( reason );
 		} else if (display) {
-			result.image = display_image( pixels, layout, plane->max_sample_value );
+			result.image = display_image( frame_ );
 			if (result.image.isNull())
 				result.error = QStringLiteral( "Unable to allocate the display image." );
 		}
@@ -444,13 +423,16 @@ RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
 void RenderEvaluator::record ()
 {
 	recorded_.clear();
+	recorded_planes_ = planes_;
+	recorded_source_ = path_;
+	mismatch_.clear();
 	recording_ = wsi_ != nullptr;
 }
 
 
 ViewerRecording RenderEvaluator::recording () const
 {
-	return { path_, source_size_, source_modified_ms_, planes_, recorded_ };
+	return { recorded_source_, recorded_planes_, recorded_ };
 }
 
 
@@ -470,16 +452,24 @@ CacheUsage RenderEvaluator::cache_usage () const
 }
 
 
+bool RenderEvaluator::clear_cache ( uint32_t caches )
+{
+	return wsi_ && pyra_clear_cache( wsi_, caches, nullptr, nullptr ) == PYRA_OK;
+}
+
+
 QString RenderEvaluator::restore_recording ( const ViewerRecording &saved )
 {
 	if (!wsi_)
-		return QStringLiteral( "Open the recorded image before restoring its positions." );
-	const auto current = ViewerRecording{ path_, source_size_, source_modified_ms_, planes_, {} };
-	const auto error = validate_recording( saved, current );
+		return QStringLiteral( "Open an image before restoring recorded positions." );
+	const auto error = validate_recording( saved );
 	if (!error.isEmpty())
 		return error;
 	recorded_ = saved.requests;
+	recorded_planes_ = saved.planes;
+	recorded_source_ = saved.source;
 	recording_ = false;
+	mismatch_ = recording_fits( saved, planes_ );
 	return {};
 }
 
@@ -499,8 +489,13 @@ ReplayReport RenderEvaluator::replay ()
 	report.backend = backend_description_;
 	report.open_ms = open_ms_;
 	report.recorded = recorded_.size();
+	report.recorded_on = recorded_source_;
 	if (!wsi_ || recorded_.empty()) {
 		report.error = QStringLiteral( "Record at least one render on the currently open slide first." );
+		return report;
+	}
+	if (!mismatch_.isEmpty()) {
+		report.error = QStringLiteral( "The recording does not fit this slide: %1." ).arg( mismatch_ );
 		return report;
 	}
 	auto times = std::vector<double>{};

@@ -27,6 +27,8 @@ public:
 
 signals:
 	void view_changed ();
+// After the first paint of a frame given to set_frame: the frame is on screen.
+	void frame_shown ();
 
 protected:
 	void paintEvent ( QPaintEvent * ) override;
@@ -47,6 +49,7 @@ private:
 	double mpp_ = 1.0;
 	double native_mpp_ = 1.0;
 	bool dragging_ = false;
+	bool frame_pending_ = false;
 };
 
 } // namespace pyra::test

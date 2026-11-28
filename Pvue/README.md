@@ -9,7 +9,8 @@ SPDX-License-Identifier: MIT
 Pvue is the display layer viewers share above PyrA's reader. A server only sends
 a slide's geometry and its tiles as they are stored; Pvue, in the viewer, decides
 which planes make the picture, renders them and turns them into RGBA8. The PyrA
-Web Viewer (`ViewW/`) is its first user.
+Web Viewer (`ViewW/`, through the browser client) and the desktop viewer
+(`ViewD/`, natively) both display through it.
 
 Pvue reads pixels through the public C API only (`pyra_get_image`), so the same
 code renders a slide opened from its file and the browser client's remote
@@ -39,6 +40,13 @@ the plane the viewer has chosen (`reference`):
 - a gallery (property `gallery.members`) is `Gallery`, single planes only: its
   fields are composed per acquired field, from tile coverage the rule does not
   see yet.
+
+`display_composites(planes, gallery)` lists the slide's distinct `Channels`
+recipes in plane order, each once whichever of its planes was chosen; a
+composite's reference is its R plane (`planes[0]`). Viewers list these colour
+views ahead of the planes (ViewD in C++, ViewW through the client's
+`pvue_client_composite_count` / `pvue_client_composite_planes`, three plane
+indices per composite).
 
 `render_display(wsi, recipe, view, frame)` renders each recipe plane and composes
 a `Channels` recipe through `compose_rgb_from_channels`; it is INCOMPLETE when any
@@ -122,6 +130,44 @@ client.send({epoch, generation, plane, display: true, x, y, width, height, mpp})
 - `Pvue.haloRequest(view, halo, maxEdge)`, `Pvue.servesView` and
   `Pvue.needsRender` are the frame rules: a view plus its halo band, reused until
   half the halo is used up.
+
+## The slide report
+
+`slide_report.h` (`pyra::pvue::SlideReport`) keeps what a viewer reports when
+a slide closes; `Pvue.SlideReport` in `pvue_view.js` is its JS twin for the
+page, with the same methods and text. A shared event sequence is checked
+against one expected text in both test suites (`pyra_pvue`, `pyra_pvue_view`),
+so the two cannot drift apart. ViewD uses the C++ class, ViewW's page the JS one;
+the browser client is optional and lives in a worker, so the page keeps its own.
+
+- `opened(path, t, caches)` starts the report: times are milliseconds on the
+  caller's monotonic clock, and `caches` names the viewer's caches, one report
+  row each, in order (ViewD: its context's TBF and PBF; ViewW: the server's and
+  the browser's). `add_cache(name)` appends one later (a client that starts after
+  the open).
+- `action(covered, t)`: a user action. Covered (the displayed complete frame
+  covers its view): served from the shown image. Otherwise a wait starts, unless
+  one runs. `shown(covers_current, t)`: a frame was displayed; one complete and
+  covering the current view ends the wait. One wait is one sample; actions before
+  the slide's first display belong to the open and are not counted.
+- `cache(index, {used_bytes, cap_bytes, hits, misses, hits_known})`: a reading;
+  the peak is the largest `used_bytes` seen, the hit ratio
+  `hits / (hits + misses)`, rounded down. `cache_reset(index)` carries the
+  counts so far when a cache is reset and its counters restart.
+- `text(t)`:
+
+```
+Slide report: slides/a.svs (open 3 min 12 s)
+Open → first display: 412 ms
+Display after a user action: 8 actions, 3 served from the shown image
+  4 waits: mean 196 ms, median 163 ms, p95 396 ms, max 396 ms, 1 unfinished
+  Cache        Hits                  Peak
+  Server TBF   94.0% (5,020 / 315)   61.2 / 256.0 MiB (23.9%)
+  Server PBF   off                   off
+```
+
+  A cache with a zero budget is "off", one whose backend counts no lookups
+  (OpenSlide) "n/a", one never read "-". The p95 is the nearest-rank value.
 
 ## Building the client
 

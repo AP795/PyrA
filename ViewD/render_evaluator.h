@@ -5,6 +5,7 @@
 #pragma once
 
 #include "viewer_recording.h"
+#include "view_compose.h"
 
 #include <QImage>
 #include <QRectF>
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace pyra::test {
@@ -25,6 +27,9 @@ inline constexpr auto kOverviewEdge = 256;
 // 0 renders the exact view. The toolbar sets it within 0..kViewHaloMaxPercent.
 inline constexpr auto kViewHaloDefaultPercent = 20;
 inline constexpr auto kViewHaloMaxPercent = 50;
+// The plane-list name of a colour composite (PlaneSelection::display), as ViewW
+// shows it.
+inline constexpr auto kColourChannel = "Colour (R, G, B)";
 
 struct CacheUsage {
 	pyra_context_options options = reader_options();
@@ -49,7 +54,9 @@ struct OpenInfo {
 	QString backend;
 	double open_ms = 0;
 	std::size_t recorded = 0;
-	bool recording_preserved = false;
+// Empty when the held recording fits the opened slide (or there is none);
+// otherwise why not. A recording that does not fit is kept, but not replayed.
+	QString recording_mismatch;
 	int default_plane_index = 0;
 };
 
@@ -86,6 +93,7 @@ struct ReplayReport {
 	pyra_context_stats cache = { sizeof( pyra_context_stats ), 0, 0, 0, 0, 0, 0, 0,
 		PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE };
 	std::size_t recorded = 0;
+	QString recorded_on;
 	std::size_t failed = 0;
 	std::size_t incomplete = 0;
 	bool cancelled = false;
@@ -98,7 +106,9 @@ struct ReplayReport {
 };
 
 // The GUI dispatches every method except cancel_replay on one worker thread.
-// Record/Stop are ordered with render calls on that same thread.
+// Record/Stop are ordered with render calls on that same thread. Views render
+// through Pvue (pyra::pvue::render_display), the display path ViewW shares; the
+// plane list starts with the slide's colour composites.
 class RenderEvaluator {
 public:
 	explicit RenderEvaluator ( pyra_backend backend = PYRA_BACKEND_NATIVE );
@@ -117,22 +127,33 @@ public:
 	void prepare_replay () noexcept;
 	ViewerRecording recording () const;
 	CacheUsage cache_usage () const;
+// Empties the open slide's chosen caches (PYRA_CACHE_COMPRESSED and/or
+// PYRA_CACHE_DECODED); their hit counts restart. False without a native slide.
+	bool clear_cache ( uint32_t caches );
+// Holds a saved recording, whichever slide is open. Empty unless the recording
+// is malformed; recording_mismatch() then says whether it fits the open slide.
 	QString restore_recording ( const ViewerRecording &recording );
 	const std::vector<RenderRequest> &recorded () const { return recorded_; }
+	const QString &recording_mismatch () const { return mismatch_; }
 
 private:
 	enum class RenderPurpose { Viewport, Overview };
 	OpenInfo load ( const QString &path );
+	void add_colour_planes ( OpenInfo *info ) const;
 	RenderResult render_frame ( const RenderRequest &request, bool display, RenderPurpose purpose );
 
 	pyra_context *context_ = nullptr;
 	pyra_context_options options_ = reader_options();
 	pyra_wsi *wsi_ = nullptr;
 	std::vector<PlaneInfo> planes_;
+	std::vector<pyra::pvue::PlaneDesc> descs_;	// the planes as Pvue's display rule sees them
+	bool gallery_ = false;
+	pyra::pvue::Frame frame_;					// render scratch, reused on the worker thread
 	std::vector<RenderRequest> recorded_;
+	std::vector<PlaneInfo> recorded_planes_;	// the planes at Record time
+	QString recorded_source_;					// the slide recorded on
+	QString mismatch_;							// why the recording does not fit the open slide
 	QString path_;
-	qint64 source_size_ = -1;
-	qint64 source_modified_ms_ = -1;
 	int32_t last_view_level_ = -1;
 	QString backend_description_;
 	double open_ms_ = 0;

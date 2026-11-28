@@ -79,7 +79,7 @@ SPDX-License-Identifier: MIT
 	</dialog>
 	<dialog id="settings-dialog">
 		<form id="settings-form">
-			<div class="dialog-heading"><h1>Cache settings</h1><button type="button" id="settings-close" aria-label="Close">×</button></div>
+			<div class="dialog-heading"><h1>Settings</h1><button type="button" id="settings-close" aria-label="Close">×</button></div>
 			<p class="hint">TBF holds compressed tiles, PBF decoded ones. A new size or type reopens the open image, keeping the view, with every cache empty. A reset empties one cache and restarts its hit count. Resetting the server TBF leaves the browser's HTTP cache as it is: tiles the browser already holds are not asked for again. This browser remembers the settings.</p>
 			<table class="settings-table">
 				<thead><tr><th></th><th scope="col">Server</th><th scope="col">Browser</th></tr></thead>
@@ -96,10 +96,18 @@ SPDX-License-Identifier: MIT
 						<td><input id="settings-browser-reset-pbf" type="checkbox" aria-label="Reset the browser PBF"></td></tr>
 				</tbody>
 			</table>
+			<label class="check settings-report"><input id="settings-report" type="checkbox"> Show a slide report when a slide is closed</label>
+			<p class="hint">The report gives the wait for the display after a user action and each cache's hit ratio and peak. It is shown when another slide is opened or the open one reopens; after the tab is closed, at the next start.</p>
 			<p id="settings-note" class="hint"></p>
 			<p id="settings-error" class="error" role="alert"></p>
 			<div class="dialog-actions"><button type="button" id="settings-cancel">Cancel</button><button id="settings-apply" type="submit" class="primary">Apply</button></div>
 		</form>
+	</dialog>
+	<dialog id="report-dialog">
+		<div class="dialog-heading"><h1>Slide report</h1><button type="button" id="report-close" aria-label="Close">×</button></div>
+		<p id="report-note" class="hint" hidden></p>
+		<pre id="report-text" class="report-text"></pre>
+		<div class="dialog-actions"><button type="button" id="report-copy">Copy</button><button type="button" id="report-done" class="primary">Close</button></div>
 	</dialog>
 	<dialog id="generate-dialog">
 		<form id="generate-form">

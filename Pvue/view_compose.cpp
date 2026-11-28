@@ -104,6 +104,23 @@ DisplayRecipe display_recipe ( const std::vector<PlaneDesc> &planes, bool galler
 }
 
 
+std::vector<DisplayRecipe> display_composites ( const std::vector<PlaneDesc> &planes, bool gallery )
+{
+	auto found = std::vector<DisplayRecipe>{};
+	for (auto i = uint32_t{ 0 }; i < planes.size(); ++i) {
+		auto recipe = display_recipe( planes, gallery, i );
+		if (!recipe.composite())
+			continue;
+		const auto known = std::any_of( found.begin(), found.end(), [&recipe] ( const DisplayRecipe &other ) {
+			return other.planes == recipe.planes;
+		} );
+		if (!known)
+			found.push_back( std::move( recipe ) );
+	}
+	return found;
+}
+
+
 bool slide_planes ( pyra_wsi *wsi, std::vector<PlaneDesc> *planes, bool *gallery, std::string *error )
 {
 	planes->clear();

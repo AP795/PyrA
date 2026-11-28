@@ -21,6 +21,12 @@ constexpr auto kImagePath = "image-path";
 constexpr auto kLastImage = "last-image";
 constexpr auto kRecording = "recording";
 constexpr auto kViewHalo = "view-halo";
+constexpr auto kSlideReport = "slide-report";
+constexpr auto kTbfMib = "tbf-mib";
+constexpr auto kPbfMib = "pbf-mib";
+constexpr auto kCacheType = "cache-type";
+constexpr auto kCacheTypeArena = "arena";
+constexpr auto kCacheTypeLevel = "level";
 
 QString resolve_path ( QString value, const QString &base )
 {
@@ -43,6 +49,15 @@ QString settings_error ( const QString &path, QSettings::Status status )
 
 } // namespace
 
+
+// The reader's default cache options.
+void default_cache ( uint64_t *tbf_mib, uint64_t *pbf_mib, uint32_t *topology )
+{
+	const auto defaults = pyra::test::reader_options();
+	*tbf_mib = defaults.compressed_cache_bytes / kBytesPerMiB;
+	*pbf_mib = defaults.decoded_cache_bytes / kBytesPerMiB;
+	*topology = defaults.cache_topology;
+}
 
 ViewerSettings::ViewerSettings ( const QString &directory )
 	: directory_( QFileInfo( directory ).absoluteFilePath() )
@@ -82,6 +97,8 @@ QStringList ViewerSettings::load ()
 	last_image_.clear();
 	recording_ = {};
 	view_halo_percent_ = kViewHaloDefaultPercent;
+	slide_report_ = false;
+	default_cache( &tbf_mib_, &pbf_mib_, &cache_topology_ );
 	if (!QDir().mkpath( directory_ ))
 		errors.append( QStringLiteral( "Unable to create settings directory: %1" ).arg( directory_ ) );
 	{
@@ -114,6 +131,30 @@ QStringList ViewerSettings::load ()
 					errors.append( QStringLiteral( "%1: %2 must be 0..%3; using %4" ).arg( status_path(),
 						QLatin1String( kViewHalo ) ).arg( kViewHaloMaxPercent ).arg( kViewHaloDefaultPercent ) );
 			}
+			slide_report_ = status.value( QLatin1String( kSlideReport ), false ).toBool();
+			const auto read_mib = [&] ( const char *key, int minimum, uint64_t *value ) {
+				if (!status.contains( QLatin1String( key ) ))
+					return;
+				auto valid = false;
+				const auto mib = status.value( QLatin1String( key ) ).toLongLong( &valid );
+				if (valid && mib >= minimum && mib <= kCacheMaxMiB)
+					*value = uint64_t( mib );
+				else
+					errors.append( QStringLiteral( "%1: %2 must be %3..%4 MiB; using %5" ).arg( status_path(),
+						QLatin1String( key ) ).arg( minimum ).arg( kCacheMaxMiB ).arg( qulonglong( *value ) ) );
+			};
+			read_mib( kTbfMib, 1, &tbf_mib_ );
+			read_mib( kPbfMib, 0, &pbf_mib_ );
+			if (status.contains( QLatin1String( kCacheType ) )) {
+				const auto type = status.value( QLatin1String( kCacheType ) ).toString();
+				if (type == QLatin1String( kCacheTypeArena ))
+					cache_topology_ = PYRA_CACHE_ARENA;
+				else if (type == QLatin1String( kCacheTypeLevel ))
+					cache_topology_ = PYRA_CACHE_PER_LEVEL;
+				else
+					errors.append( QStringLiteral( "%1: %2 must be %3 or %4" ).arg( status_path(),
+						QLatin1String( kCacheType ), QLatin1String( kCacheTypeArena ), QLatin1String( kCacheTypeLevel ) ) );
+			}
 			if (status.contains( QLatin1String( kRecording ) )) {
 				auto error = QString{};
 				if (!decode_recording( status.value( QLatin1String( kRecording ) ).toByteArray(), &recording_, &error ))
@@ -134,10 +175,7 @@ QString ViewerSettings::startup_image ( const QString &explicit_image ) const
 void ViewerSettings::image_loaded ( const QString &path )
 {
 	if (!path.isEmpty()) {
-		const auto resolved = resolve_path( path, QDir::currentPath() );
-		if (last_image_ != resolved)
-			recording_ = {};
-		last_image_ = resolved;
+		last_image_ = resolve_path( path, QDir::currentPath() );
 	}
 }
 
@@ -148,13 +186,32 @@ void ViewerSettings::set_view_halo_percent ( int percent )
 }
 
 
-void ViewerSettings::session_saved ( ViewerRecording recording )
+pyra_context_options ViewerSettings::reader_options () const
 {
-// An unsuccessful startup leaves the previous on-disk session available.
-	if (recording.source.isEmpty())
+	auto options = pyra::test::reader_options();
+	options.compressed_cache_bytes = tbf_mib_ * kBytesPerMiB;
+	options.decoded_cache_bytes = pbf_mib_ * kBytesPerMiB;
+	options.cache_topology = cache_topology_;
+	return options;
+}
+
+
+void ViewerSettings::set_reader_options ( const pyra_context_options &options )
+{
+	tbf_mib_ = options.compressed_cache_bytes / kBytesPerMiB;
+	pbf_mib_ = options.decoded_cache_bytes / kBytesPerMiB;
+	cache_topology_ = options.cache_topology;
+}
+
+
+// The recording is saved whichever slide is open; it belongs to no file. An
+// unsuccessful startup (no image, nothing recorded) leaves the previous session.
+void ViewerSettings::session_saved ( ViewerSession session )
+{
+	if (session.image.isEmpty() && session.recording.requests.empty())
 		return;
-	image_loaded( recording.source );
-	recording_ = std::move( recording );
+	image_loaded( session.image );
+	recording_ = std::move( session.recording );
 }
 
 
@@ -169,6 +226,11 @@ bool ViewerSettings::save_status ( QString *error ) const
 	status.setAtomicSyncRequired( true );
 	status.setValue( QLatin1String( kLastImage ), last_image_ );
 	status.setValue( QLatin1String( kViewHalo ), view_halo_percent_ );
+	status.setValue( QLatin1String( kSlideReport ), slide_report_ );
+	status.setValue( QLatin1String( kTbfMib ), qulonglong( tbf_mib_ ) );
+	status.setValue( QLatin1String( kPbfMib ), qulonglong( pbf_mib_ ) );
+	status.setValue( QLatin1String( kCacheType ), QLatin1String(
+		cache_topology_ == PYRA_CACHE_PER_LEVEL ? kCacheTypeLevel : kCacheTypeArena ) );
 	if (recording_.requests.empty())
 		status.remove( QLatin1String( kRecording ) );
 	else

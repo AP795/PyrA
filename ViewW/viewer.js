@@ -38,6 +38,87 @@ const kSideKeyStepPx = 16;
 const kRenderDelayMs = 35;
 // The plane list's name for a slide's R, G and B channels shown in colour.
 const kColourChannel = 'Colour (R, G, B)';
+
+// The slide report (Pvue.SlideReport): how long the user waited for the display
+// after an action, and each cache's hit ratio and peak, kept for the open slide.
+// It is shown when the slide closes if this browser turned it on in Settings; a
+// closing tab cannot show it, so it is kept and shown at the next start.
+const kReportSettingKey = 'pyra.slideReport';
+const kReportPendingKey = 'pyra.slideReport.pending';
+// The last cache reading before a slide closes waits no longer than this.
+const kReportFinalSampleMs = 500;
+const kReportServerCaches = ['Server TBF', 'Server PBF'];
+const kReportBrowserCaches = ['Browser TBF', 'Browser PBF'];
+const kCacheKinds = ['compressed', 'decoded'];
+const report = new Pvue.SlideReport();
+// The report's indices of the browser's caches, once the client reports.
+let reportBrowser = null;
+// The report of the slide an open is replacing, shown once the new one opened
+// (a failed open keeps the slide and its report).
+let closingReport = null;
+
+function reportEnabled() {
+	try { return globalThis.localStorage?.getItem(kReportSettingKey) === '1'; } catch (_) { return false; }
+}
+
+// The shown frame is complete and covers the view.
+function frameCovers(frame, view) {
+	const shown = frame?.complete && frame.request;
+	return Boolean(shown) && shown.epoch === view.epoch && shown.generation === view.generation &&
+		shown.plane === view.plane && Boolean(shown.display) === Boolean(view.display) && shown.mpp === view.mpp &&
+		shown.x <= view.x && shown.y <= view.y && shown.x + shown.width >= view.x + view.width &&
+		shown.y + shown.height >= view.y + view.height;
+}
+
+function reportShown() {
+	if (state.plane) report.shown(frameCovers(state.frame, viewRequest()), performance.now());
+}
+
+function reportCache(owner, usage) {
+	if (!report.isOpen() || !usage) return;
+	if (owner === 'client' && !reportBrowser) reportBrowser = kReportBrowserCaches.map(name => report.addCache(name));
+	const indices = owner === 'server' ? [0, 1] : reportBrowser;
+	kCacheKinds.forEach((kind, i) => {
+		const cache = usage[kind];
+		if (cache) report.cache(indices[i], {usedBytes: cache.bytes, capBytes: cache.cap, hits: cache.hits ?? 0,
+			misses: cache.misses ?? 0, hitsKnown: cache.hits != null});
+	});
+}
+
+// A reset cache restarts its hit count: the report carries the counts so far.
+function reportReset(owner, flags) {
+	const indices = owner === 'server' ? [0, 1] : reportBrowser;
+	if (!indices) return;
+	if (flags & kClearCompressed) report.cacheReset(indices[0]);
+	if (flags & kClearDecoded) report.cacheReset(indices[1]);
+}
+
+function showReport(text, note = '') {
+	$('report-text').textContent = text;
+	$('report-note').textContent = note;
+	$('report-note').hidden = !note;
+	if (!$('report-dialog').open) $('report-dialog').showModal();
+}
+
+// Before an open replaces the slide: one last cache reading, then the report's
+// text, shown when the open succeeds.
+async function closeReport() {
+	closingReport = null;
+	if (!report.isOpen() || !reportEnabled()) return;
+	const closedAt = performance.now();
+	await Promise.race([refreshCache(), new Promise(resolve => setTimeout(resolve, kReportFinalSampleMs))]);
+	closingReport = report.text(closedAt);
+}
+
+// A report kept when the tab closed, shown once.
+function showPendingReport() {
+	let pending = null;
+	try {
+		pending = JSON.parse(globalThis.localStorage?.getItem(kReportPendingKey) ?? 'null');
+		globalThis.localStorage?.removeItem(kReportPendingKey);
+	} catch (_) { return; }
+	if (pending?.text) showReport(pending.text, `The slide was closed with the page, ${new Date(pending.closed).toLocaleString()}.`);
+}
 const state = {
 	config: null, image: null, views: [], plane: null, zPlanes: [], preferColour: false, generation: 0, epoch: 0,
 	x: 0, y: 0, mpp: 1, frame: null, inflight: null, overview: null, halo: 0,
@@ -252,6 +333,7 @@ function cancelRenderTimer() {
 
 function changed() {
 	updateLabels();
+	if (state.plane && !state.opening) report.action(frameCovers(state.frame, viewRequest()), performance.now());
 	draw();
 	if (!state.plane || state.timer !== null || !needsRender(viewRequest())) return;
 	state.timer = setTimeout(() => {
@@ -334,6 +416,7 @@ function clientCacheReason() {
 // A compressed cache that sent tiles past itself (no slot to load them into)
 // is too small for the workflow: the count is shown, and marked.
 function showCache(owner, usage) {
+	reportCache(owner, usage);
 	const empty = owner === 'client' && !usage?.compressed ? clientCacheReason() : '—';
 	const compressed = $(`cache-${owner}-compressed`);
 	const bypassed = usage?.compressed?.bypassed || 0;
@@ -437,6 +520,7 @@ function openSettings() {
 		$(settingId('browser', key)).disabled = !clientRuns;
 		$(settingId('browser', key)).title = clientRuns ? '' : clientCacheReason();
 	}
+	$('settings-report').checked = reportEnabled();
 	$('settings-note').textContent = state.image ? '' : 'No image is open: the settings apply to the next one.';
 	$('settings-error').textContent = '';
 	$('settings-dialog').showModal();
@@ -457,7 +541,10 @@ async function applySettings() {
 			settings[side][key] = !Number.isFinite(value) || value === defaults[side][key] ? null : value;
 		}
 	}
-	try { globalThis.localStorage?.setItem(kCacheSettingsKey, JSON.stringify(settings)); } catch (_) { /* Storage blocked. */ }
+	try {
+		globalThis.localStorage?.setItem(kCacheSettingsKey, JSON.stringify(settings));
+		globalThis.localStorage?.setItem(kReportSettingKey, $('settings-report').checked ? '1' : '0');
+	} catch (_) { /* Storage blocked. */ }
 	const after = {server: serverCacheOptions(backend, settings), browser: browserCacheOptions(settings)};
 	if (client) Object.assign(client.options, after.browser);
 	const flags = side => ($(settingId(side, 'reset-tbf')).checked ? kClearCompressed : 0) |
@@ -477,6 +564,8 @@ async function applySettings() {
 			await api('/api/cache/clear', {method: 'POST', body: new URLSearchParams(fields)});
 		}
 		if (resets.browser) client?.clear(resets.browser);
+		reportReset('server', resets.server);
+		reportReset('client', resets.browser);
 		if (resets.server || resets.browser) status('Caches reset; their hit counts restart.');
 	} catch (error) { status(`Caches not reset: ${error.message}`); }
 	await refreshCache();
@@ -548,12 +637,13 @@ async function clientFrame(message) {
 	if (request.lane === 'overview') {
 		state.overview?.close();
 		state.overview = bitmap;
-		drawMini();
+		draw();
 		return;
 	}
 	state.frame?.bitmap.close();
 	state.frame = {bitmap, request, complete: message.complete};
 	draw();
+	reportShown();
 	$('render-time').textContent = `${message.ms.toFixed(2)} ms (${message.server ? 'server' : 'browser'})`;
 	$('total-time').textContent = `${(performance.now() - request.started).toFixed(2)} ms`;
 	$('raster').textContent = `${message.width} × ${message.height}`;
@@ -620,13 +710,33 @@ function drawMini() {
 	miniContext.restore();
 }
 
+// The minimap's overview, under the frame: the view area no frame covers yet -
+// after a jump, a pan's new edge, a zoom out - shows the coarse image, not black.
+// Only the overview's part inside the view is drawn, so a deep zoom does not ask
+// for a destination of the whole plane at view scale.
+function drawBackdrop(left, top) {
+	const plane = state.plane;
+	const overview = state.overview;
+	const scaleX = overview.width / plane.width;
+	const scaleY = overview.height / plane.height;
+	const x0 = Math.max(left, plane.x);
+	const y0 = Math.max(top, plane.y);
+	const x1 = Math.min(left + canvas.width * state.mpp, plane.x + plane.width);
+	const y1 = Math.min(top + canvas.height * state.mpp, plane.y + plane.height);
+	if (x1 <= x0 || y1 <= y0) return;
+	context.imageSmoothingEnabled = true;
+	context.drawImage(overview, (x0 - plane.x) * scaleX, (y0 - plane.y) * scaleY, (x1 - x0) * scaleX,
+		(y1 - y0) * scaleY, (x0 - left) / state.mpp, (y0 - top) / state.mpp, (x1 - x0) / state.mpp, (y1 - y0) / state.mpp);
+}
+
 function draw() {
 	context.fillStyle = '#11171c';
 	context.fillRect(0, 0, canvas.width, canvas.height);
+	const left = state.x - canvas.width * state.mpp / 2;
+	const top = state.y - canvas.height * state.mpp / 2;
+	if (state.overview && state.plane) drawBackdrop(left, top);
 	if (state.frame && state.plane) {
 		const frame = state.frame;
-		const left = state.x - canvas.width * state.mpp / 2;
-		const top = state.y - canvas.height * state.mpp / 2;
 		context.imageSmoothingEnabled = state.mpp > state.plane.mpp;
 		context.drawImage(frame.bitmap, (frame.request.x - left) / state.mpp,
 			(frame.request.y - top) / state.mpp, frame.request.width / state.mpp, frame.request.height / state.mpp);
@@ -726,6 +836,10 @@ async function doOpen(task) {
 	else if (image.planes.some(plane => plane.index === defaultIndex)) $('plane').value = String(defaultIndex);
 	state.openOptions = {...task.options};
 	rememberImage(state.openOptions);
+	if (closingReport) showReport(closingReport);
+	closingReport = null;
+	report.opened(task.options.path, task.started ?? performance.now(), kReportServerCaches);
+	reportBrowser = null;
 	$('metadata').replaceChildren(...image.properties.map(([key, value]) => {
 		const row = document.createElement('div'); row.className = 'property';
 		const name = document.createElement('div'); name.className = 'property-name'; name.textContent = key;
@@ -759,11 +873,12 @@ async function pump() {
 // own rectangle, and a newer view is already scheduled if it no longer serves.
 			if (task.epoch !== state.epoch) frame.bitmap.close();
 			else if (kind === 'overview') {
-				state.overview?.close(); state.overview = frame.bitmap; drawMini();
+				state.overview?.close(); state.overview = frame.bitmap; draw();
 			} else {
 				state.frame?.bitmap.close();
 				state.frame = {bitmap: frame.bitmap, request: task, complete: !frame.incomplete};
 				draw();
+				reportShown();
 				$('render-time').textContent = `${frame.nativeMs.toFixed(2)} ms`;
 				$('total-time').textContent = `${(performance.now() - frame.started).toFixed(2)} ms`;
 				$('raster').textContent = `${frame.width} × ${frame.height}`;
@@ -796,15 +911,24 @@ function requestOpen(backend = $('backend').value, restored = false) {
 	state.notice = null;
 	state.opening = true;
 	updateControls();
-	state.pendingOverview = state.pendingRender = null;
-	cancelRenderTimer();
-	++state.epoch;
-	state.pendingOpen = {epoch: state.epoch, restored, options: {
-		path: $('path').value, backend, threads: $('threads').value, ...serverCacheOptions(backend)
-	}};
+	const started = performance.now();
+	const options = {path: $('path').value, backend, threads: $('threads').value, ...serverCacheOptions(backend)};
 	$('open-error').textContent = '';
 	$('open-submit').disabled = true;
-	pump();
+	afterReport(() => {
+		state.pendingOverview = state.pendingRender = null;
+		cancelRenderTimer();
+		++state.epoch;
+		state.pendingOpen = {epoch: state.epoch, restored, started, options};
+		pump();
+	});
+}
+
+// Runs `open` once the open slide's report is taken: at once when there is none
+// to show.
+function afterReport(open) {
+	if (!report.isOpen() || !reportEnabled()) { closingReport = null; open(); return; }
+	closeReport().catch(() => {}).finally(open);
 }
 
 // Reopens the current slide with the options it was opened with, keeping the
@@ -814,11 +938,14 @@ function reloadImage(message) {
 	state.notice = message;
 	state.opening = true;
 	updateControls();
-	state.pendingOverview = state.pendingRender = null;
-	cancelRenderTimer();
-	++state.epoch;
-	state.pendingOpen = {epoch: state.epoch, options: {...state.openOptions}, reload: true};
-	pump();
+	const started = performance.now();
+	afterReport(() => {
+		state.pendingOverview = state.pendingRender = null;
+		cancelRenderTimer();
+		++state.epoch;
+		state.pendingOpen = {epoch: state.epoch, started, options: {...state.openOptions}, reload: true};
+		pump();
+	});
 }
 
 function relative(folder, name) { return [folder === '.' ? '' : folder, name].filter(Boolean).join('/'); }
@@ -863,6 +990,14 @@ function showOpen() {
 for (const id of ['browse', 'welcome-open']) $(id).addEventListener('click', showOpen);
 for (const id of ['close-dialog', 'cancel-dialog']) $(id).addEventListener('click', () => $('open-dialog').close());
 $('settings').addEventListener('click', openSettings);
+for (const id of ['report-close', 'report-done']) $(id).addEventListener('click', () => $('report-dialog').close());
+$('report-copy').addEventListener('click', () => navigator.clipboard?.writeText($('report-text').textContent).catch(() => {}));
+window.addEventListener('pagehide', () => {
+	if (!report.isOpen() || !reportEnabled()) return;
+	try {
+		globalThis.localStorage?.setItem(kReportPendingKey, JSON.stringify({text: report.text(performance.now()), closed: Date.now()}));
+	} catch (_) { /* Storage blocked. */ }
+});
 for (const id of ['settings-close', 'settings-cancel']) $(id).addEventListener('click', () => $('settings-dialog').close());
 $('settings-form').addEventListener('submit', event => { event.preventDefault(); applySettings(); });
 $('open-form').addEventListener('submit', event => { event.preventDefault(); requestOpen(); });
@@ -1351,6 +1486,7 @@ async function start() {
 		}
 		status('Ready · Open an image to begin');
 		resize();
+		showPendingReport();
 // An image named on the server's command line wins over this browser's last.
 		const remembered = state.config.initial_image ? null : rememberedImage();
 		if (state.config.initial_image) { $('path').value = state.config.initial_image; requestOpen(); }

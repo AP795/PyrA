@@ -15,6 +15,33 @@ micrometres. It is hidden for single-Z channels and stays synchronized with the
 channel/Z selector. Switching Z preserves the view position and zoom.
 ZYP stacks expose every stored focal plane and initially select the central
 one. Their uncalibrated positions are labelled as plane numbers, without µm.
+The viewer renders through Pvue (`../Pvue/`), the display path ViewW shares, so
+both viewers show the same pixels. A slide with channels named R, G and B
+lists a **Colour (R, G, B)** entry per focal plane first (Pvue's
+`display_composites`), selected on open; the Z slider steps through them, and
+every channel stays listed for single-channel inspection.
+**Settings** (the gear, ⚙︎, on the toolbar) holds what the web viewer's
+Settings holds for its server: the TBF and PBF sizes in MiB, the cache type
+(Arena: one pool per cache for the whole slide; Per level: one pool per level,
+sized to its tiles), a reset per cache, and **Show a slide report when a slide
+is closed**. A new size or type reopens the open slide, keeping its plane and
+view, with every cache empty; otherwise the checked caches are emptied in place
+(`pyra_clear_cache`) and their hit counts restart. Without an open slide the
+settings apply to the next one. OpenSlide keeps its own cache: only its PBF
+size applies, and nothing resets. The status file keeps `tbf-mib`, `pbf-mib`,
+`cache-type` (`arena` or `level`) and `slide-report`; startup opens the last
+image with them. A decoded pool's first allocation is 16 MiB
+(`pyr::kDecodedInitBytes`), then it grows by half its slots up to the PBF size.
+Whenever a slide closes
+(another one opens, or the viewer exits), its report (Pvue's `SlideReport`)
+is written to the session log and the Inspector; with the option on it is also
+shown in a dialog, modal at exit. It gives the time from the open to the first
+display, the waits for the display after a user action (a pan, zoom, Fit, 1:1,
+plane, Z, halo or window change whose view the shown image does not cover;
+the wait ends when the viewport paints a complete frame covering the current
+view) with their mean, median, p95 and maximum, and for the TBF and PBF the hit
+ratio and the peak occupation, read after every render. Replayed requests are
+not user actions; their renders count in the cache figures.
 Replay reports include the rendered width and height, or their ranges when
 the recorded calls produce different raster sizes.
 The inspector displays the slide's metadata.
@@ -22,18 +49,16 @@ The **Open WSI** menu offers **PyrA native** and **OpenSlide**. Its main button
 and Ctrl+O reuse the last successfully selected reader. OpenSlide is disabled
 unless the library was built with `PYRA_WITH_OPENSLIDE=ON`; see the
 [Windows and Linux dependency setup](../README.md#optional-openslide-backend).
-Open WSI includes the file path, reader, Arena/Level cache type, TBF/PBF cache
-sizes in MiB, and decoder thread count. Arena shares each cache pool across
-levels; Level gives each level a separate pool. Browse selects the file.
-PBF 0 disables retained decoded tiles;
-TBF must be at least 1 MiB in this dialog. OpenSlide enables PBF and decoder
-threads only, since it does not expose the native TBF policy or Arena/Level
-selection; its threads read
-row bands of each view concurrently. Successful opens
-retain the selected settings for subsequent opens in the same viewer session.
-The settings initialize the C API context; changing them means reopening the
-slide, which retains a compatible recording and resets library caches. Replay
-reports show the actual selected settings rather than fixed defaults.
+Open WSI includes the file path, reader and decoder thread count; the cache
+sizes and type are in Settings. Browse selects the file. PBF 0 disables
+retained decoded tiles; TBF must be at least 1 MiB. OpenSlide uses the PBF size
+and decoder threads only, since it does not expose the native TBF policy or
+Arena/Level selection; its threads read row bands of each view concurrently.
+Successful opens retain the selected reader and threads for subsequent opens in
+the same viewer session. The options initialize the C API context; changing
+them means reopening the slide, which retains the recording and resets
+library caches. Replay reports show the actual selected settings rather than
+fixed defaults.
 The open report shows thread count and cache type. Replay reports additionally
 show TBF and PBF hit percentages, with hits and misses counted only during that
 replay. A decoded hit bypasses TBF lookup; synthetic overview pixels and reused
@@ -180,17 +205,30 @@ and the current recording in the existing status file:
 last-image=/home/user/images/sample.ndpi
 ```
 
-The next startup restores this image automatically and restores compatible
-recorded requests, enabling Replay. Rectangles, MPP, channel/Z, order and
-duplicates are preserved. Recording does not resume automatically. The status
-file stores the recording as a versioned JSON byte array in the `recording` key.
-Restoration checks the canonical source path, size, modification time and the
-recorded planes' pixel formats and metric geometry. Incompatible or malformed
-recordings are reported and skipped while the image remains usable. These
-checks do not hash WSI content or all files backing a multifile image.
+The next startup restores this image automatically, with the recorded
+requests. Rectangles, MPP, channel/Z, order and duplicates are preserved.
+Recording does not resume automatically. The status file stores the recording
+as a versioned JSON byte array in the `recording` key, with the slide it was
+recorded on and that slide's planes (version 2; a version 1 entry is reported
+and dropped).
 
-An explicit command-line image takes precedence and never receives another
-image's recording. Normal exit cancels replay, discards undispatched navigation,
+A recording belongs to no file. It **fits** a slide that is compatible with
+the recorded sequence: every recorded request's plane (channel, Z, colour
+composite, Z given as an index or in µm) exists on that slide, and the part of
+the request's rectangle that lay on the recorded slide's plane lies inside the
+new plane, give or take one output pixel at the request's MPP. The part of a
+view beyond the recorded slide (halo, fit margins) is ignored: it showed nothing
+there either. So a slide cropped slightly differently, or a larger one, fits
+when the recorded views stay on it; pixel format and native MPP are not
+compared. On
+every open (startup, Open WSI, a reopen from Settings) the recording is checked
+against the new slide: if it fits, Replay is enabled; if not, the report names
+the first mismatch, Replay stays disabled, and the recording is kept for a
+later slide that fits and for the next exit. Only **Record** replaces it. A
+malformed recording is reported and skipped while the image remains usable.
+
+An explicit command-line image takes precedence and receives the saved
+recording on the same terms. Normal exit cancels replay, discards undispatched navigation,
 and waits for queued open/render/record operations before saving the authoritative
 worker state. Closing during an active recording saves it without requiring Stop.
 A failed startup with no open image retains the previous saved session. Missing saved images produce an error in
@@ -234,11 +272,12 @@ session. Open slides through Linux paths; if the distribution restricts its
 4. Press **Replay**. Requests execute sequentially, without coalescing, sleeping,
    changing their rectangles, or substituting the current window size. The GUI
    remains responsive. Stop cancels between calls, after any running call ends.
-5. Choose the other reader in **Open WSI** and reopen the **same file**. The
-   recording is retained if its planes, RGB format and metric geometry match.
-   Press **Replay** again. Both reports remain in the inspector and identify
-   their backend/version and separate opening time. A failed or incompatible
-   open leaves the current slide and workload usable.
+5. Choose the other reader in **Open WSI** and reopen the **same file**, or open
+   another file the recorded views fit (a copy, a conversion). The recording is
+   kept on every open and replays on any slide it fits. Press
+   **Replay** again. Both reports remain in the inspector and identify the slide
+   recorded on, their backend/version and separate opening time. A failed open
+   leaves the current slide and workload usable.
 
 The report includes recorded/attempted counts, failures, incomplete frames,
 total render time, mean, median, nearest-rank p95, minimum/maximum, and render
@@ -249,20 +288,21 @@ when the inspector was hidden or the report pane was collapsed. Earlier replay
 reports remain available. The animated busy indicator is hidden during replay;
 the status bar and Stop action still show that replay is active.
 
-Render time measures the synchronous `pyra_get_image` call, including tile
-loading, decoding, caching, resampling, and copying pixels to the caller's
-buffer. It excludes caller buffer allocation, Qt image conversion, painting,
-interaction delays, layout queries, and slide opening. Requests contain a
+Render time measures Pvue's `render_display`: the synchronous `pyra_get_image`
+call (tile loading, decoding, caching, resampling, copying pixels to the
+caller's buffer) and Pvue's conversion to RGBA8. A colour view is three
+`pyra_get_image` calls (R, G, B) and their composition. It excludes the Qt image
+copy, painting, interaction delays, the layout query, and slide opening;
+reports from before the Pvue path timed `pyra_get_image` alone. Requests contain a
 plane, metric rectangle, and mpp; raster dimensions follow the C interface's
 rounding rule. Replay retains the existing slide and tile-cache state, so it
 is **not a cold-cache benchmark** and does not flush the OS
 page cache. Replays are a workload evaluator, not evidence of a speedup without
 a comparable baseline.
 
-Recordings belong to the current slide, including reopening it with
-either reader, and survive normal application exit/startup through the per-user
-status file. Opening a different slide clears them. Pressing Record starts a
-new workload and clears the report. The viewer writes no recording/configuration sidecars beside
+A recording survives opening other slides and normal application
+exit/startup through the per-user status file; it replays on any slide it fits.
+Pressing Record starts a new workload and clears the report. The viewer writes no recording/configuration sidecars beside
 slide files. The C wrapper uses request-local assembled rasters. The GUI retains
 one prepared display image: the view plus a halo band on every side, capped per
 axis within the existing 4096-pixel edge limit. The toolbar's **Halo** box sets the
@@ -280,20 +320,22 @@ images are outside the C context's tile-cache caps.
 If the expanded request is incomplete, the viewer retries the exact visible
 rectangle and disables overscan at that resolution for the current plane.
 
-Recordings contain actual C render calls, including their prepared rectangles;
-pans served entirely by the existing image do not add a call. Full-range RGB8
-and Gray8 display uses native packed Qt images; wider/narrow-range samples keep
-their explicit display scaling. Unsupported compression appears in the status
+Recordings contain actual renders, including their prepared rectangles and
+whether the plane entry is a colour view; pans served entirely by the existing
+image do not add a call. Every frame is Pvue's RGBA8 (`display_rgba`: 8-bit
+samples as stored, wider ones scaled by the plane's maximum sample value), shown
+as a `Format_RGBX8888` image. Unsupported compression appears in the status
 bar and inspector with its codec/build requirement.
 
-The GUI links only the shared C reader library. Its synthetic PTF writer runs in the
+The GUI links the shared C reader library and Pvue's static `pyra_pvue`. Its synthetic PTF writer runs in the
 separate `pyra_fixture_writer` executable beside the GUI and evaluator tests.
 
 ## Automated checks and GUI smoke mode
 
 The evaluator tests use synthetic multi-plane images to verify exact request
 order/duplicates, sizes, plane selection, recording boundaries, restart/reset,
-cancellation, grayscale display range, and known timing statistics.
+cancellation, grayscale display range, the colour composite of `channels_rgb.ptf`
+against its R, G and B planes, and known timing statistics.
 
 CTest also runs an offscreen GUI smoke test that opens a synthetic slide,
 operates Record/pan/zoom/Stop/Replay, and saves a screenshot under

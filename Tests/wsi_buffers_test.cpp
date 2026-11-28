@@ -25,23 +25,26 @@ void require ( bool condition, const char *message )
 }
 
 
-// Two levels of one tile each, every cache capped at one slot.
-void prepare_pyramid ( priml::Ppyr &pyramid, priml::CacheTopology topology, int tiles_per_level = 1 )
+// Two levels of one tile each, every cache capped at one slot (of tile_edge
+// square tiles).
+void prepare_pyramid ( priml::Ppyr &pyramid, priml::CacheTopology topology, int tiles_per_level = 1,
+	int tile_edge = kTileEdge )
 {
+	const auto slot_bytes = size_t( tile_edge ) * size_t( tile_edge ) * sizeof( priml::Rgb );
 	pyramid.cache_topology = topology;
 	pyramid.ram_cap_bytes = 0;
-	pyramid.tbf_init_bytes = pyramid.pxb_init_bytes = kSlotBytes;
-	pyramid.tbf_cap_bytes = pyramid.pxb_cap_bytes = kSlotBytes;
+	pyramid.tbf_init_bytes = pyramid.pxb_init_bytes = slot_bytes;
+	pyramid.tbf_cap_bytes = pyramid.pxb_cap_bytes = slot_bytes;
 	pyramid.levels.resize( 2 );
 	for (auto index = 0; index < 2; ++index) {
 		auto &level = pyramid.levels[index];
 		level.metric = float( index + 1 );
 		level.pixel_type = priml::LevelPixelType::Rgb8;
-		level.tile_w = level.tile_h = kTileEdge;
-		level.tile_buffer_bytes = kSlotBytes;
+		level.tile_w = level.tile_h = tile_edge;
+		level.tile_buffer_bytes = slot_bytes;
 		for (auto ti = 0; ti < tiles_per_level; ++ti) {
 			level.tiles.emplace_back();
-			level.tiles.back().lr = { { 0, 0 }, { kTileEdge, kTileEdge } };
+			level.tiles.back().lr = { { 0, 0 }, { tile_edge, tile_edge } };
 		}
 		priml::set_level_bounds( level );
 	}
@@ -301,6 +304,25 @@ void test_wsi_buffers_variable_eviction_frees_oldest_batch ()
 }
 
 
+void test_wsi_buffers_decoded_first_allocation ()
+{
+	require( priml::Ppyr{}.pxb_init_bytes == pyr::kDecodedInitBytes,
+		"A slide's decoded pool does not start at kDecodedInitBytes" );
+// Tiles of 256 x 256 RGB, more than the initial allocation holds.
+	constexpr auto kEdge = 256;
+	constexpr auto kBytes = size_t{ kEdge } * kEdge * sizeof( priml::Rgb );
+	constexpr auto kTiles = int( pyr::kDecodedInitBytes / kBytes );
+	auto pyramid = priml::Ppyr{};
+	prepare_pyramid( pyramid, priml::CacheTopology::PerPyramid, kTiles, kEdge );
+	pyramid.pxb_init_bytes = pyr::kDecodedInitBytes;
+	pyramid.pxb_cap_bytes = pyr::kBufferCapBytes;
+	auto loader = priml::SvsLoader{};
+	require( acquire( loader, pyramid, 0, true ) >= 0, "Cannot allocate the first decoded slot" );
+	require( allocated( pyramid, 0, true ) == pyr::kDecodedInitBytes / kBytes * kBytes,
+		"The first decoded allocation is not kDecodedInitBytes of slots" );
+}
+
+
 void test_wsi_buffers_topology_ids ()
 {
 	auto topology = priml::CacheTopology::PerPyramid;
@@ -329,6 +351,7 @@ bool run_wsi_buffers_tests ( std::ostream &console, std::ostream *file )
 		std::pair{ "test_wsi_buffers_variable_entries_exact_bytes", &test_wsi_buffers_variable_entries_exact_bytes },
 		std::pair{ "test_wsi_buffers_variable_entries_share_cap_by_bytes", &test_wsi_buffers_variable_entries_share_cap_by_bytes },
 		std::pair{ "test_wsi_buffers_variable_eviction_frees_oldest_batch", &test_wsi_buffers_variable_eviction_frees_oldest_batch },
+		std::pair{ "test_wsi_buffers_decoded_first_allocation", &test_wsi_buffers_decoded_first_allocation },
 		std::pair{ "test_wsi_buffers_topology_ids", &test_wsi_buffers_topology_ids }
 	};
 	auto passed = true;

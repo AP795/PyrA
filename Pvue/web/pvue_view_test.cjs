@@ -141,3 +141,106 @@ test('test_pvue_client_cache_usage_round_trip', () => {
 	assert.equal(usages.length, 1);
 	assert.equal(usages[0].compressed.cap, 2);
 });
+
+// SlideReport: the same cases as tests/slide_report_test.cpp; the reference
+// sequence's text is the C++ one, so the twins cannot drift apart.
+const kMiB = 1024 * 1024;
+const sample = (usedBytes, capBytes, hits, misses, hitsKnown = true) => ({usedBytes, capBytes, hits, misses, hitsKnown});
+// A row with the reference sequence's column widths (11 and 19 characters).
+const reportRow = (name, hits, peak) => `  ${name.padEnd(11)}   ${hits.padEnd(19)}   ${peak}`;
+
+test('test_slide_report_reference_sequence', () => {
+	const {Pvue} = pvue();
+	const report = new Pvue.SlideReport();
+	report.opened('slides/a.svs', 1000, ['Server TBF', 'Server PBF', 'Browser TBF', 'Browser PBF']);
+	report.action(false, 1100);
+	report.shown(true, 1412);
+	report.action(true, 2000);
+	report.action(false, 2100);
+	report.action(false, 2120);
+	report.shown(false, 2150);
+	report.shown(true, 2185);
+	report.action(false, 3000);
+	report.action(true, 3061);
+	report.action(false, 4000);
+	report.shown(true, 4240);
+	report.action(false, 5000);
+	report.shown(true, 5396);
+	report.action(false, 6000);
+	report.cache(0, sample(64172851, 256 * kMiB, 4210, 302));
+	report.cache(0, sample(30000000, 256 * kMiB, 5000, 310));
+	report.cacheReset(0);
+	report.cache(0, sample(1000, 256 * kMiB, 20, 5));
+	report.cache(1, sample(0, 0, 0, 0));
+	report.cache(2, sample(128 * kMiB, 128 * kMiB, 3, 0));
+	const extra = report.addCache('Extra');
+	report.cache(extra, sample(kMiB, 10 * kMiB, 0, 0, false));
+	assert.equal(report.text(193000), ['Slide report: slides/a.svs (open 3 min 12 s)',
+		'Open → first display: 412 ms',
+		'Display after a user action: 8 actions, 2 served from the shown image',
+		'  4 waits: mean 196 ms, median 163 ms, p95 396 ms, max 396 ms, 1 unfinished',
+		reportRow('Cache', 'Hits', 'Peak'),
+		reportRow('Server TBF', '94.0% (5,020 / 315)', '61.2 / 256.0 MiB (23.9%)'),
+		reportRow('Server PBF', 'off', 'off'),
+		reportRow('Browser TBF', '100.0% (3 / 0)', '128.0 / 128.0 MiB (100.0%)'),
+		reportRow('Browser PBF', '-', '-'),
+		reportRow('Extra', 'n/a', '1.0 / 10.0 MiB (10.0%)')].join('\n'));
+});
+
+test('test_slide_report_waits', () => {
+	const {Pvue} = pvue();
+	const report = new Pvue.SlideReport();
+	report.opened('w', 0, []);
+	report.shown(true, 10);
+	let t = 100;
+	for (let wait = 1; wait <= 20; ++wait) {
+		report.action(true, t);
+		report.action(false, t + 1);
+		report.action(false, t + 2);
+		report.shown(true, t + 1 + wait);
+		t += 100;
+	}
+	const text = report.text(t);
+	assert.ok(text.includes('60 actions, 20 served from the shown image'), text);
+	assert.ok(text.includes('  20 waits: mean 11 ms, median 11 ms, p95 19 ms, max 20 ms'), text);
+	assert.ok(!text.includes('unfinished'), text);
+});
+
+test('test_slide_report_open_first_display', () => {
+	const {Pvue} = pvue();
+	const report = new Pvue.SlideReport();
+	report.opened('o', 500, []);
+	report.action(false, 600);
+	assert.ok(report.text(700).includes('Open → first display: none'));
+	report.shown(false, 650);
+	report.shown(true, 873.4);
+	const text = report.text(900);
+	assert.ok(text.includes('Open → first display: 373 ms') && text.includes('0 actions') && text.includes('  no waits'), text);
+});
+
+test('test_slide_report_cache_peaks', () => {
+	const {Pvue} = pvue();
+	const report = new Pvue.SlideReport();
+	report.opened('c', 0, ['TBF', 'PBF']);
+	report.cache(0, sample(8 * kMiB, 32 * kMiB, 1, 3));
+	report.cache(0, sample(2 * kMiB, 32 * kMiB, 2, 3));
+	report.cache(1, sample(0, 0, 0, 0));
+	const text = report.text(0);
+	assert.ok(text.includes('40.0% (2 / 3)') && text.includes('8.0 / 32.0 MiB (25.0%)'), text);
+	assert.ok(text.includes(`  PBF     off${' '.repeat(13)}off`), text);
+});
+
+test('test_slide_report_cache_set', () => {
+	const {Pvue} = pvue();
+	const rows = names => {
+		const report = new Pvue.SlideReport();
+		report.opened('s', 0, names);
+		return report.text(0).split('\n').length - 5;
+	};
+	assert.equal(rows(['TBF (compressed)', 'PBF (decoded)']), 2);
+	assert.equal(rows(['Server TBF', 'Server PBF', 'Browser TBF', 'Browser PBF']), 4);
+	const report = new Pvue.SlideReport();
+	report.opened('s', 0, ['Server TBF']);
+	assert.equal(report.addCache('Browser TBF'), 1);
+	assert.ok(report.text(0).includes('  Server TBF    -      -\n  Browser TBF   -      -'), report.text(0));
+});

@@ -11,8 +11,10 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -183,7 +185,7 @@ void test_reopening_same_image_reinitializes_both_caches ( const QString &path )
 			warm.decoded_cache_bytes > initial.decoded_cache_bytes && warm.render_calls == 2,
 			"Fixture did not populate both caches before reopening" );
 		const auto reopened = evaluator.open( path, options );
-		require( reopened.error.isEmpty() && reopened.recording_preserved && evaluator.recorded() == recorded,
+		require( reopened.error.isEmpty() && reopened.recording_mismatch.isEmpty() && evaluator.recorded() == recorded,
 			"Reopening the same image lost its compatible recording" );
 		const auto reset = evaluator.cache_usage().stats.value();
 		require( reset.render_calls == 0 &&
@@ -270,7 +272,7 @@ void test_recording_restart_and_wsi_replacement ( const QString &path )
 	evaluator.record();
 	(void)evaluator.render( request );
 	const auto reopened = evaluator.open( path );
-	require( reopened.error.isEmpty() && reopened.recording_preserved && evaluator.recorded().size() == 1,
+	require( reopened.error.isEmpty() && reopened.recording_mismatch.isEmpty() && evaluator.recorded().size() == 1,
 		"Reopening the same slide lost its recording" );
 	const auto failed = evaluator.open( path + QStringLiteral( ".missing" ) );
 	require( !failed.error.isEmpty() && evaluator.recorded().size() == 1 &&
@@ -278,9 +280,12 @@ void test_recording_restart_and_wsi_replacement ( const QString &path )
 	auto backend = pyra_backend_info{ sizeof( pyra_backend_info ) };
 	pyra_get_backend_info( PYRA_BACKEND_OPENSLIDE, &backend, nullptr );
 	if (backend.available) {
-		const auto incompatible = evaluator.open( path, PYRA_BACKEND_OPENSLIDE );
-		require( !incompatible.error.isEmpty() && evaluator.recorded().size() == 1 &&
-			evaluator.render( request ).error.isEmpty(), "Incompatible backend lost the existing plane/recording" );
+// Whether or not OpenSlide reads the fixture, the recording is kept; a failed
+// open keeps the slide, a successful one replays only if the planes fit.
+		const auto other = evaluator.open( path, PYRA_BACKEND_OPENSLIDE );
+		require( evaluator.recorded().size() == 1 && ( other.error.isEmpty()
+			? other.recording_mismatch == evaluator.recording_mismatch()
+			: evaluator.render( request ).error.isEmpty() ), "Another backend lost the existing plane/recording" );
 	}
 }
 
@@ -308,35 +313,107 @@ void test_recording_restore_preserves_exact_workload ( const QString &path )
 }
 
 
-void test_recording_restore_rejects_changed_source ( const QString &path )
+// A recording belongs to no file: a copy under another name and date, with the
+// same plane dimensions, replays it.
+void test_recording_fits_other_file ( const QString &path )
 {
-	auto evaluator = pyra::test::RenderEvaluator{};
-	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
-	evaluator.record();
-	(void)evaluator.render( { { 0, 0, 32, 32 }, 1, { "G", 0 } } );
-	(void)evaluator.stop();
-	const auto saved = evaluator.recording();
-	for (auto field = 0; field < 3; ++field) {
-		auto changed = saved;
-		if (field == 0) changed.source += QStringLiteral( ".different" );
-		if (field == 1) ++changed.source_size;
-		if (field == 2) ++changed.source_modified_ms;
-		require( !evaluator.restore_recording( changed ).isEmpty() && evaluator.recorded() == saved.requests,
-			"Changed source identity restored or discarded the current workload" );
-	}
+	auto original = pyra::test::RenderEvaluator{};
+	require( original.open( path ).error.isEmpty(), "Open failed" );
+	original.record();
+	(void)original.render( { { 0, 0, 32, 32 }, 1, { "G", 0 } } );
+	(void)original.stop();
+	const auto saved = original.recording();
+	const auto copy = QFileInfo( path ).dir().filePath( QStringLiteral( "fits_copy.ptf" ) );
+	QFile::remove( copy );
+	require( QFile::copy( path, copy ), "Cannot copy the fixture" );
+	auto restarted = pyra::test::RenderEvaluator{};
+	require( restarted.open( copy ).error.isEmpty() && restarted.restore_recording( saved ).isEmpty() &&
+		restarted.recording_mismatch().isEmpty() && restarted.recorded() == saved.requests,
+		"A copy with the recorded dimensions did not take the recording" );
+	restarted.prepare_replay();
+	const auto report = restarted.replay();
+	require( report.error.isEmpty() && report.timing.count == 1 && report.recorded_on == saved.source &&
+		report.text().contains( QStringLiteral( "Recorded on: %1" ).arg( saved.source ) ),
+		"The copy did not replay the recording or name the slide it was recorded on" );
+	require( restarted.recording().source == saved.source, "Replaying on a copy changed the recorded slide" );
+	QFile::remove( copy );
 }
 
 
-void test_recording_restore_rejects_changed_geometry ( const QString &path )
+// The recording as if made on a larger slide: every plane 1000 µm wider and
+// higher than the open fixture's, with the given requests.
+pyra::test::ViewerRecording recording_on_larger_slide ( pyra::test::RenderEvaluator &evaluator,
+	const std::vector<pyra::test::RenderRequest> &requests )
 {
-	auto evaluator = pyra::test::RenderEvaluator{};
-	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
 	evaluator.record();
 	(void)evaluator.render( { { 0, 0, 32, 32 }, 1, { "G", 0 } } );
 	(void)evaluator.stop();
-	auto changed = evaluator.recording();
-	changed.planes.front().bounds.setWidth( changed.planes.front().bounds.width() + 100 );
-	require( !evaluator.restore_recording( changed ).isEmpty(), "Changed plane geometry was accepted" );
+	auto larger = evaluator.recording();
+	for (auto &plane : larger.planes)
+		plane.bounds.adjust( 0, 0, 1000, 1000 );
+	larger.requests = requests;
+	return larger;
+}
+
+
+QRectF fixture_bounds ( pyra::test::RenderEvaluator &evaluator )
+{
+	evaluator.record();
+	(void)evaluator.render( { { 0, 0, 32, 32 }, 1, { "G", 0 } } );
+	(void)evaluator.stop();
+	for (const auto &plane : evaluator.recording().planes)
+		if (plane.plane == pyra::test::PlaneSelection{ "G", 0 })
+			return plane.bounds;
+	throw std::runtime_error( "The fixture has no G plane" );
+}
+
+
+// A smaller slide fits when every view showed only what it holds; the margins of
+// a view beyond the recorded slide (halo, fit) do not count.
+void test_recording_fits_slide_containing_its_views ( const QString &path )
+{
+	auto evaluator = pyra::test::RenderEvaluator{};
+	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
+	const auto bounds = fixture_bounds( evaluator );
+	const auto original = evaluator.recording();
+	const auto inside = pyra::test::RenderRequest{ { 0, 0, 32, 32 }, 1, { "G", 0 } };
+	auto overshoot = pyra::test::RenderRequest{ bounds.adjusted( -50, -50, 50, 50 ), 8, { "G", 0 } };
+	auto recorded = recording_on_larger_slide( evaluator, { inside } );
+	require( evaluator.restore_recording( recorded ).isEmpty() && evaluator.recording_mismatch().isEmpty(),
+		"Views inside a smaller slide did not fit it" );
+	overshoot.xywh = recorded.planes.front().bounds.adjusted( -50, -50, 50, 50 );
+	recorded.requests = { inside, overshoot };
+// The whole larger slide shown at 8 µm/px: 1000 µm more than this slide holds.
+	require( evaluator.restore_recording( recorded ).isEmpty() && !evaluator.recording_mismatch().isEmpty(),
+		"A view of the larger slide's whole extent fitted the smaller one" );
+	recorded = original;
+	recorded.requests = { inside, { bounds.adjusted( -50, -50, 50, 50 ), 8, { "G", 0 } } };
+	require( evaluator.restore_recording( recorded ).isEmpty() && evaluator.recording_mismatch().isEmpty(),
+		"A view overshooting its own slide did not fit a slide of the same extent" );
+	evaluator.prepare_replay();
+	require( evaluator.replay().error.isEmpty(), "A fitting recording did not replay" );
+}
+
+
+// A view that showed part of the recorded slide beyond this one's plane does not
+// fit, unless it passes the edge by less than one of its output pixels.
+void test_recording_rejects_views_outside_slide ( const QString &path )
+{
+	auto evaluator = pyra::test::RenderEvaluator{};
+	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
+	const auto bounds = fixture_bounds( evaluator );
+	const auto beyond = pyra::test::RenderRequest{ { bounds.right() + 100, 0, 32, 32 }, 1, { "G", 0 } };
+	const auto recorded = recording_on_larger_slide( evaluator, { beyond } );
+	require( evaluator.restore_recording( recorded ).isEmpty() && evaluator.recorded() == recorded.requests &&
+		evaluator.recording_mismatch().contains( QStringLiteral( "recorded view 1 showed" ) ),
+		"A view beyond the slide fitted or was not named" );
+	evaluator.prepare_replay();
+	require( !evaluator.replay().error.isEmpty() && evaluator.recorded() == recorded.requests,
+		"A recording that does not fit replayed or was dropped" );
+	const auto within_pixel = pyra::test::RenderRequest{ { bounds.left(), bounds.top(), bounds.width() + 3, 32 }, 4,
+		{ "G", 0 } };
+	require( evaluator.restore_recording( recording_on_larger_slide( evaluator, { within_pixel } ) ).isEmpty() &&
+		evaluator.recording_mismatch().isEmpty(), "A view passing the edge by under one output pixel did not fit" );
 }
 
 
@@ -401,7 +478,7 @@ void test_backend_replay ( const QString &directory )
 	require( !evaluator.open( source, invalid ).error.isEmpty() && evaluator.recorded().size() == 2,
 		"Invalid resource options replaced the active recording" );
 	const auto opened = evaluator.open( source, PYRA_BACKEND_OPENSLIDE );
-	require( opened.error.isEmpty() && opened.recording_preserved && opened.recorded == 2 &&
+	require( opened.error.isEmpty() && opened.recording_mismatch.isEmpty() && opened.recorded == 2 &&
 		evaluator.recorded()[0] == first && evaluator.recorded()[1] == second,
 		"Backend open changed the recorded requests" );
 	evaluator.prepare_replay();
@@ -415,8 +492,9 @@ void test_backend_replay ( const QString &directory )
 		"Reopening with another reader lost the selected context settings" );
 	require( evaluator.open( source, PYRA_BACKEND_NATIVE ).error.isEmpty() && evaluator.recorded().size() == 2,
 		"Switching back lost the recording" );
-	require( evaluator.open( QDir( directory ).filePath( QStringLiteral( "standalone.ptf" ) ) ).error.isEmpty() &&
-		evaluator.recorded().empty(), "Different slide retained an obsolete recording" );
+	const auto different = evaluator.open( QDir( directory ).filePath( QStringLiteral( "standalone.ptf" ) ) );
+	require( different.error.isEmpty() && evaluator.recorded().size() == 2 && different.recorded == 2,
+		"A different slide dropped the recording" );
 }
 
 
@@ -585,14 +663,14 @@ void test_view_halo_capped_at_max_edge ()
 }
 
 
-void test_packed_display_storage_and_lifetime ( const QString &path )
+void test_render_evaluator_display_rgbx_and_lifetime ( const QString &path )
 {
 	auto evaluator = pyra::test::RenderEvaluator{};
 	const auto rgb_path = QDir( QFileInfo( path ).absolutePath() ).filePath( QStringLiteral( "gui_rgb_fixture.ptf" ) );
 	require( evaluator.open( rgb_path ).error.isEmpty(), "Cannot open RGB display fixture" );
 	const auto first = evaluator.render( { { 0, 0, 31, 27 }, 1, {} } );
-	require( first.error.isEmpty() && first.image.format() == QImage::Format_RGB888,
-		"RGB8 display did not use packed native storage" );
+	require( first.error.isEmpty() && first.image.format() == QImage::Format_RGBX8888,
+		"RGB8 display is not Pvue's RGBA8 frame" );
 	const auto pixel = first.image.pixel( 15, 13 );
 	require( std::abs( qRed( pixel ) - 37 ) <= 3 && std::abs( qGreen( pixel ) - 117 ) <= 3 &&
 		std::abs( qBlue( pixel ) - 220 ) <= 3, "Packed RGB rows or channels changed" );
@@ -600,8 +678,47 @@ void test_packed_display_storage_and_lifetime ( const QString &path )
 	require( first.image.pixel( 15, 13 ) == pixel, "Display image retained temporary caller memory" );
 	require( evaluator.open( path ).error.isEmpty(), "Cannot reopen monochrome display fixture" );
 	const auto gray = evaluator.render( { { 0, 0, 31, 27 }, 1, { "G", 0 } } );
-	require( gray.error.isEmpty() && gray.image.format() == QImage::Format_Grayscale8 &&
-		std::abs( qGray( gray.image.pixel( 15, 13 ) ) - 37 ) <= 3, "Packed grayscale display changed" );
+	require( gray.error.isEmpty() && gray.image.format() == QImage::Format_RGBX8888 &&
+		std::abs( qGray( gray.image.pixel( 15, 13 ) ) - 37 ) <= 3, "Grayscale display changed" );
+}
+
+
+// channels_rgb.ptf (pyra_standalone): DAPI, R, G and B, 8-bit. The colour entry
+// leads the plane list as the default, and its components are the R, G and B
+// planes rendered alone.
+void test_render_evaluator_colour_composite ( const QString &directory )
+{
+	auto evaluator = pyra::test::RenderEvaluator{};
+	const auto opened = evaluator.open( QDir( directory ).filePath( QStringLiteral( "channels_rgb.ptf" ) ) );
+	require( opened.error.isEmpty() && opened.planes.size() == 5, "Channel fixture did not open with one colour entry" );
+	const auto &colour = opened.planes.front();
+	require( colour.plane.display && colour.plane.channel == QString::fromUtf8( pyra::test::kColourChannel ) &&
+		opened.default_plane_index == 0, "The colour entry does not lead the plane list as the default" );
+	const auto rect = QRectF( 20, 30, 64, 48 );
+	const auto composite = evaluator.render( { rect, 0.5, colour.plane } );
+	require( composite.error.isEmpty() && !composite.incomplete && !composite.image.isNull(), "Colour view render failed" );
+	const auto channel = [&] ( const char *name ) {
+		const auto found = std::find_if( opened.planes.begin(), opened.planes.end(), [name] ( const auto &plane ) {
+			return !plane.plane.display && plane.plane.channel == QLatin1String( name );
+		} );
+		require( found != opened.planes.end(), "A channel plane is missing from the list" );
+		const auto frame = evaluator.render( { rect, 0.5, found->plane } );
+		require( frame.error.isEmpty() && !frame.incomplete && frame.image.size() == composite.image.size(),
+			"A channel did not render alone at the composite's size" );
+		return frame.image;
+	};
+	const auto red = channel( "R" );
+	const auto green = channel( "G" );
+	const auto blue = channel( "B" );
+	(void)channel( "DAPI" );
+	auto differ = 0;
+	for (auto y = 0; y < composite.image.height(); ++y)
+		for (auto x = 0; x < composite.image.width(); ++x) {
+			const auto pixel = composite.image.pixel( x, y );
+			differ += qRed( pixel ) != qRed( red.pixel( x, y ) ) || qGreen( pixel ) != qGreen( green.pixel( x, y ) ) ||
+				qBlue( pixel ) != qBlue( blue.pixel( x, y ) );
+		}
+	require( differ == 0, "Colour components differ from the R, G and B planes" );
 }
 
 
@@ -694,7 +811,12 @@ int main ( int argc, char **argv )
 			test_view_refresh_falls_back_to_coverage_without_halo );
 		run( "test_view_halo_percent_sets_band", test_view_halo_percent_sets_band );
 		run( "test_view_halo_capped_at_max_edge", test_view_halo_capped_at_max_edge );
-		run( "test_packed_display_storage_and_lifetime", [&] { test_packed_display_storage_and_lifetime( path ); } );
+		run( "test_render_evaluator_display_rgbx_and_lifetime", [&] {
+			test_render_evaluator_display_rgbx_and_lifetime( path );
+		} );
+		run( "test_render_evaluator_colour_composite", [&] {
+			test_render_evaluator_colour_composite( QString::fromLocal8Bit( argv[2] ) );
+		} );
 		run( "test_unsupported_compression_error", [&] {
 			test_unsupported_compression_error( QString::fromLocal8Bit( argv[2] ) );
 		} );
@@ -712,8 +834,9 @@ int main ( int argc, char **argv )
 		} );
 		run( "test_recording_restart_and_wsi_replacement", [&] { test_recording_restart_and_wsi_replacement( path ); } );
 		run( "test_recording_restore_preserves_exact_workload", [&] { test_recording_restore_preserves_exact_workload( path ); } );
-		run( "test_recording_restore_rejects_changed_source", [&] { test_recording_restore_rejects_changed_source( path ); } );
-		run( "test_recording_restore_rejects_changed_geometry", [&] { test_recording_restore_rejects_changed_geometry( path ); } );
+		run( "test_recording_fits_other_file", [&] { test_recording_fits_other_file( path ); } );
+		run( "test_recording_fits_slide_containing_its_views", [&] { test_recording_fits_slide_containing_its_views( path ); } );
+		run( "test_recording_rejects_views_outside_slide", [&] { test_recording_rejects_views_outside_slide( path ); } );
 		run( "test_backend_replay", [&] { test_backend_replay( QString::fromLocal8Bit( argv[2] ) ); } );
 		run( "test_openslide_statistics_do_not_throw", [&] {
 			test_openslide_statistics_do_not_throw( QString::fromLocal8Bit( argv[2] ) );

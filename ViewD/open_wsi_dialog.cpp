@@ -45,30 +45,10 @@ OpenWsiDialog::OpenWsiDialog ( const QString &directory, const QString &path,
 	}
 	backend_->setCurrentIndex( std::max( 0, backend_->findData( options.backend ) ) );
 	form->addRow( tr( "&Reader:" ), backend_ );
-	cache_topology_ = new QComboBox( this );
-	cache_topology_->setObjectName( QStringLiteral( "cacheTopology" ) );
-	cache_topology_->addItem( tr( "Arena" ), uint32_t( PYRA_CACHE_ARENA ) );
-	cache_topology_->addItem( tr( "Level" ), uint32_t( PYRA_CACHE_PER_LEVEL ) );
-	cache_topology_->setCurrentIndex( std::max( 0, cache_topology_->findData( options.cache_topology ) ) );
-	cache_topology_->setToolTip( tr( "Arena shares each cache pool across levels. Level uses a separate pool for each level. Applies to both TBF and PBF." ) );
-	form->addRow( tr( "Cache &type:" ), cache_topology_ );
-	const auto make_cache = [this] ( const QString &name, uint64_t bytes, int minimum ) {
-		auto *spin = new QSpinBox( this );
-		spin->setObjectName( name );
-		spin->setRange( minimum, std::numeric_limits<int>::max() );
-		spin->setSuffix( tr( " MiB" ) );
-		spin->setValue( int( std::min<uint64_t>( bytes / kBytesPerMiB, uint64_t( spin->maximum() ) ) ) );
-		return spin;
-	};
-	tbf_ = make_cache( QStringLiteral( "tbfCacheMiB" ), options.compressed_cache_bytes, 1 );
-	pbf_ = make_cache( QStringLiteral( "pbfCacheMiB" ), options.decoded_cache_bytes, 0 );
-	pbf_->setToolTip( tr( "Zero disables retained decoded tiles." ) );
 	threads_ = new QSpinBox( this );
 	threads_->setObjectName( QStringLiteral( "decodeThreads" ) );
 	threads_->setRange( 1, std::numeric_limits<int>::max() );
 	threads_->setValue( int( options.decode_threads ) );
-	form->addRow( tr( "&TBF cache:" ), tbf_ );
-	form->addRow( tr( "&PBF cache:" ), pbf_ );
 	form->addRow( tr( "&Decoder threads:" ), threads_ );
 	layout->addLayout( form );
 	policy_ = new QLabel( this );
@@ -105,9 +85,6 @@ pyra_context_options OpenWsiDialog::options () const
 {
 	auto options = options_;
 	options.backend = backend_->currentData().toUInt();
-	options.cache_topology = cache_topology_->currentData().toUInt();
-	options.compressed_cache_bytes = uint64_t( tbf_->value() ) * kBytesPerMiB;
-	options.decoded_cache_bytes = uint64_t( pbf_->value() ) * kBytesPerMiB;
 	options.decode_threads = uint32_t( threads_->value() );
 	return options;
 }
@@ -116,10 +93,9 @@ pyra_context_options OpenWsiDialog::options () const
 void OpenWsiDialog::update_backend ()
 {
 	const auto native = backend_->currentData().toUInt() == PYRA_BACKEND_NATIVE;
-	tbf_->setEnabled( native );
-	cache_topology_->setEnabled( native );
-	policy_->setText( native ? tr( "Limits apply across all images in the reader context. PBF 0 disables decoded caching. A gallery member is one tile: TBF must fit a member file, and a positive PBF must fit a decoded member." ) :
-		tr( "OpenSlide uses the PBF limit, and decoder threads read row bands of each view concurrently. TBF control and Arena/Level selection are unavailable for this reader." ) );
+	policy_->setText( native ? tr( "The cache sizes and type are in Settings (the gear). A gallery member is one tile: "
+		"TBF must fit a member file, and a positive PBF must fit a decoded member." ) :
+		tr( "OpenSlide uses the PBF size from Settings, and decoder threads read row bands of each view concurrently." ) );
 }
 
 } // namespace pyra::test

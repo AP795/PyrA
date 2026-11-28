@@ -65,7 +65,7 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 	await new Promise(setImmediate);
 	const runtime = vm.runInContext('({state, selectPlane, updateControls, viewRequest, setGenerating, doOpen, refreshCache, ' +
 		'matchingPlane, analyseMessage, analyseTables, updateAnalyseButton, changed, haloRequest, needsRender, pump, ' +
-		'clientOpened})', context);
+		'clientOpened, showCache, requestOpen, report})', context);
 	const planes = [
 		{index: 0, channel: 'G', z: 9, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
 		{index: 1, channel: 'DAPI', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
@@ -820,4 +820,76 @@ test('test_viewer_overview_from_server_after_client_failure', async () => {
 		display: false, lane: "overview", message: "vector"})`, context);
 	assert.equal(state.pendingOverview?.overview, 1);
 	assert.equal(state.pendingOverview?.plane, state.plane.index);
+});
+
+// The slide report. The viewer opens slides through doOpen with this answer.
+const kReportMiB = 1024 * 1024;
+async function reportViewer(items = {'pyra.slideReport': '1'}, extra = {}) {
+	const localStorage = storage(items);
+	const viewer_ = await viewer(true, {globals: {localStorage, ...extra}});
+	viewer_.context.fetch = async () => ({ok: true, json: async () => ({generation: 9, open_ms: 1,
+		planes: viewer_.state.image.planes, properties: []})});
+	await viewer_.doOpen({epoch: viewer_.state.epoch, started: 0, options: {path: 'a.svs', backend: '0', threads: '2'}});
+	return {...viewer_, localStorage};
+}
+
+const usage = (hits, misses, bytes = 4 * kReportMiB) => ({compressed: {bytes, cap: 32 * kReportMiB, hits, misses},
+	decoded: {bytes: 0, cap: 0, hits: 0, misses: 0}});
+
+test('test_web_slide_report_setting_persists', async () => {
+	const localStorage = storage();
+	const {element} = await viewer(true, {globals: {localStorage}});
+	settings(element, {report: true});
+	await apply(element);
+	assert.equal(localStorage.items['pyra.slideReport'], '1');
+	settings(element);
+	assert.equal(element('settings-report').checked, true);
+});
+
+test('test_web_slide_report_on_open_another', async () => {
+	const {state, element, showCache, requestOpen} = await reportViewer();
+	showCache('server', usage(3, 1));
+	showCache('client', usage(9, 1, 8 * kReportMiB));
+	assert.equal(element('report-dialog').open, undefined);
+	state.busy = false;
+	element('path').value = 'b.svs';
+	requestOpen();
+	for (let i = 0; i < 6; ++i) await new Promise(setImmediate);
+	assert.equal(element('report-dialog').open, true);
+	const text = element('report-text').textContent;
+	assert.ok(text.startsWith('Slide report: a.svs'), text);
+	for (const row of ['Server TBF', 'Server PBF', 'Browser TBF', 'Browser PBF']) assert.ok(text.includes(`  ${row} `), text);
+	assert.ok(text.includes('75.0% (3 / 1)') && text.includes('90.0% (9 / 1)'), text);
+});
+
+test('test_web_slide_report_not_shown_when_off', async () => {
+	const {state, element, requestOpen} = await reportViewer({});
+	state.busy = false;
+	element('path').value = 'b.svs';
+	requestOpen();
+	for (let i = 0; i < 6; ++i) await new Promise(setImmediate);
+	assert.equal(element('report-dialog').open, undefined);
+});
+
+test('test_web_slide_report_after_reload_page', async () => {
+	const listeners = {};
+	const window = {devicePixelRatio: 1, addEventListener(name, handler) { listeners[name] = handler; }};
+	const {localStorage} = await reportViewer({'pyra.slideReport': '1'}, {window});
+	listeners.pagehide();
+	const pending = JSON.parse(localStorage.items['pyra.slideReport.pending']);
+	assert.ok(pending.text.startsWith('Slide report: a.svs'), pending.text);
+	const next = await viewer(true, {globals: {localStorage}});
+	assert.equal(next.element('report-dialog').open, true);
+	assert.equal(next.element('report-text').textContent, pending.text);
+	assert.match(next.element('report-note').textContent, /closed with the page/);
+	assert.equal('pyra.slideReport.pending' in localStorage.items, false);
+});
+
+test('test_web_slide_report_reset_keeps_hits', async () => {
+	const {element, showCache, report} = await reportViewer();
+	showCache('server', usage(3, 1));
+	settings(element, {'server-reset-tbf': true});
+	await apply(element);
+	showCache('server', usage(1, 1));
+	assert.ok(report.text(0).includes('66.6% (4 / 2)'), report.text(0));
 });

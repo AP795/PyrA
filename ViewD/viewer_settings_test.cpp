@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QSettings>
 #include <QTemporaryDir>
 
 #include <chrono>
@@ -190,8 +191,6 @@ pyra::test::ViewerRecording sample_recording ( const QString &source )
 {
 	auto result = pyra::test::ViewerRecording{};
 	result.source = source;
-	result.source_size = 123456;
-	result.source_modified_ms = 1794830400123;
 	const auto plane = pyra::test::PlaneSelection{ QStringLiteral( "DAPI \u03b1" ), -1.25 };
 	result.planes.push_back( { plane, { -100.25, 20, 1000, 800 }, 0.25f, {}, 0, PYRA_PIXEL_GRAY16, 4095 } );
 	const auto request = pyra::test::RenderRequest{ { -3.123456789012345, 7.123456789012345, 31.25, 29.5 },
@@ -217,6 +216,54 @@ void test_viewer_settings_view_halo_round_trip ()
 }
 
 
+void test_viewer_settings_slide_report_round_trip ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	require( settings.load().isEmpty() && !settings.slide_report(), "First start showed the slide report" );
+	settings.set_slide_report( true );
+	require( settings.save_status(), "Slide report status save failed" );
+	auto restarted = pyra::test::ViewerSettings( directory.path() );
+	require( restarted.load().isEmpty() && restarted.slide_report(), "The slide report setting did not survive restart" );
+}
+
+
+void test_viewer_settings_cache_round_trip ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	const auto defaults = pyra::test::reader_options();
+	require( settings.load().isEmpty() &&
+		settings.reader_options().compressed_cache_bytes == defaults.compressed_cache_bytes &&
+		settings.reader_options().decoded_cache_bytes == defaults.decoded_cache_bytes &&
+		settings.reader_options().cache_topology == defaults.cache_topology, "First start did not use the reader's caches" );
+	auto options = settings.reader_options();
+	options.compressed_cache_bytes = 96 * pyra::test::kBytesPerMiB;
+	options.decoded_cache_bytes = 0;
+	options.cache_topology = PYRA_CACHE_PER_LEVEL;
+	settings.set_reader_options( options );
+	require( settings.save_status(), "Cache status save failed" );
+	auto restarted = pyra::test::ViewerSettings( directory.path() );
+	const auto restored = ( restarted.load(), restarted.reader_options() );
+	require( restored.compressed_cache_bytes == 96 * pyra::test::kBytesPerMiB && restored.decoded_cache_bytes == 0 &&
+		restored.cache_topology == PYRA_CACHE_PER_LEVEL, "Cache sizes or type did not survive restart" );
+}
+
+
+void test_viewer_settings_invalid_cache_is_reported ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	(void)settings.load();
+	write_text( settings.status_path(), "last-image=sample.ptf\ntbf-mib=0\ncache-type=pyramid\n" );
+	const auto errors = settings.load();
+	require( errors.size() == 2 && settings.reader_options().compressed_cache_bytes ==
+		pyra::test::reader_options().compressed_cache_bytes &&
+		settings.reader_options().cache_topology == pyra::test::reader_options().cache_topology,
+		"Invalid cache settings were not reported or not replaced by the defaults" );
+}
+
+
 void test_viewer_settings_invalid_view_halo_is_reported ()
 {
 	auto directory = QTemporaryDir{};
@@ -235,14 +282,13 @@ void test_viewer_settings_recording_round_trip ()
 	auto settings = pyra::test::ViewerSettings( directory.path() );
 	require( settings.load().isEmpty(), "Load failed" );
 	const auto original = sample_recording( directory.filePath( QStringLiteral( "caf\u00e9 #1.ptf" ) ) );
-	settings.session_saved( original );
+	settings.session_saved( { original.source, original } );
 	require( settings.save_status(), "Recording save failed" );
 	auto restarted = pyra::test::ViewerSettings( directory.path() );
 	require( restarted.load().isEmpty(), "Recording reload failed" );
 	const auto &saved = restarted.recording();
-	require( saved.requests == original.requests && saved.source == original.source &&
-		saved.source_size == original.source_size && saved.source_modified_ms == original.source_modified_ms,
-		"Status round trip changed coordinates, MPP, planes, order, duplicates or source identity" );
+	require( saved.requests == original.requests && saved.source == original.source,
+		"Status round trip changed coordinates, MPP, planes, order, duplicates or the recorded slide" );
 	require( saved.planes.size() == 1 && saved.planes[0].bounds == original.planes[0].bounds &&
 		saved.planes[0].pixel_format == PYRA_PIXEL_GRAY16, "Status lost saved plane geometry" );
 }
@@ -253,15 +299,16 @@ void test_viewer_settings_empty_recording_clears_previous_workload ()
 	auto directory = QTemporaryDir{};
 	auto settings = pyra::test::ViewerSettings( directory.path() );
 	require( settings.load().isEmpty(), "Load failed" );
-	auto session = sample_recording( directory.filePath( QStringLiteral( "sample.ptf" ) ) );
+	auto session = pyra::test::ViewerSession{ directory.filePath( QStringLiteral( "sample.ptf" ) ),
+		sample_recording( directory.filePath( QStringLiteral( "sample.ptf" ) ) ) };
 	settings.session_saved( session );
 	require( settings.save_status(), "Initial recording save failed" );
-	session.requests.clear();
+	session.recording.requests.clear();
 	settings.session_saved( session );
 	require( settings.save_status(), "Empty recording save failed" );
 	auto restarted = pyra::test::ViewerSettings( directory.path() );
 	require( restarted.load().isEmpty() && restarted.recording().requests.empty() &&
-		restarted.last_image() == session.source, "Cleared recording reappeared after restart" );
+		restarted.last_image() == session.image, "Cleared recording reappeared after restart" );
 }
 
 
@@ -271,7 +318,7 @@ void test_viewer_settings_failed_startup_retains_recording ()
 	auto settings = pyra::test::ViewerSettings( directory.path() );
 	require( settings.load().isEmpty(), "Load failed" );
 	const auto original = sample_recording( directory.filePath( QStringLiteral( "sample.ptf" ) ) );
-	settings.session_saved( original );
+	settings.session_saved( { original.source, original } );
 	require( settings.save_status(), "Initial recording save failed" );
 	auto restarted = pyra::test::ViewerSettings( directory.path() );
 	require( restarted.load().isEmpty(), "Restart failed" );
@@ -280,6 +327,48 @@ void test_viewer_settings_failed_startup_retains_recording ()
 	auto again = pyra::test::ViewerSettings( directory.path() );
 	require( again.load().isEmpty() && again.recording().requests == original.requests,
 		"Failed startup discarded the previous recording" );
+}
+
+
+// The recording belongs to no file: another image loaded or open at exit keeps it.
+void test_viewer_settings_recording_survives_other_image ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	require( settings.load().isEmpty(), "Load failed" );
+	const auto original = sample_recording( directory.filePath( QStringLiteral( "recorded.ptf" ) ) );
+	const auto other = directory.filePath( QStringLiteral( "other.ptf" ) );
+	settings.session_saved( { original.source, original } );
+	settings.image_loaded( other );
+	require( settings.recording().requests == original.requests, "Loading another image dropped the recording" );
+	settings.session_saved( { other, original } );
+	require( settings.save_status(), "Save failed" );
+	auto restarted = pyra::test::ViewerSettings( directory.path() );
+	require( restarted.load().isEmpty() && restarted.last_image() == other &&
+		restarted.recording().requests == original.requests && restarted.recording().source == original.source,
+		"A recording saved with another open image did not survive restart" );
+}
+
+
+// Version 1 tied a recording to its file's size and date; it is reported and dropped.
+void test_viewer_settings_version_1_recording_is_dropped ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	(void)settings.load();
+	auto version_2 = pyra::test::ViewerRecording{};
+	require( pyra::test::decode_recording( pyra::test::encode_recording( sample_recording( QStringLiteral( "sample.ptf" ) ) ),
+		&version_2, nullptr ), "The current version does not decode" );
+	{
+		auto status = QSettings( settings.status_path(), QSettings::IniFormat );
+		status.setValue( QStringLiteral( "last-image" ), QStringLiteral( "sample.ptf" ) );
+		status.setValue( QStringLiteral( "recording" ), QByteArray( R"({"version":1,"source":"sample.ptf","size":"1",)"
+			R"("modified-ms":"1","planes":[],"requests":[]})" ) );
+	}
+	const auto errors = settings.load();
+	require( errors.size() == 1 && errors[0].contains( QStringLiteral( "version" ) ) &&
+		settings.recording().requests.empty() && !settings.last_image().isEmpty(),
+		"A version 1 recording was not reported and dropped" );
 }
 
 
@@ -338,10 +427,15 @@ int main ( int argc, char **argv )
 	run( "test_viewer_settings_malformed_status_is_reported", test_viewer_settings_malformed_status_is_reported );
 	run( "test_viewer_settings_status_write_failure_has_context", test_viewer_settings_status_write_failure_has_context );
 	run( "test_viewer_settings_view_halo_round_trip", test_viewer_settings_view_halo_round_trip );
+	run( "test_viewer_settings_slide_report_round_trip", test_viewer_settings_slide_report_round_trip );
+	run( "test_viewer_settings_cache_round_trip", test_viewer_settings_cache_round_trip );
+	run( "test_viewer_settings_invalid_cache_is_reported", test_viewer_settings_invalid_cache_is_reported );
 	run( "test_viewer_settings_invalid_view_halo_is_reported", test_viewer_settings_invalid_view_halo_is_reported );
 	run( "test_viewer_settings_recording_round_trip", test_viewer_settings_recording_round_trip );
 	run( "test_viewer_settings_empty_recording_clears_previous_workload", test_viewer_settings_empty_recording_clears_previous_workload );
 	run( "test_viewer_settings_failed_startup_retains_recording", test_viewer_settings_failed_startup_retains_recording );
 	run( "test_viewer_settings_invalid_recording_is_reported", test_viewer_settings_invalid_recording_is_reported );
+	run( "test_viewer_settings_recording_survives_other_image", test_viewer_settings_recording_survives_other_image );
+	run( "test_viewer_settings_version_1_recording_is_dropped", test_viewer_settings_version_1_recording_is_dropped );
 	return failed == 0 ? 0 : 1;
 }

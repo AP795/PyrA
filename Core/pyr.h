@@ -686,7 +686,7 @@ struct Ppyr {
 	CachePools pxb;
 	size_t tbf_init_bytes = pyr::kBufferInitBytes;
 	size_t tbf_cap_bytes = pyr::kBufferCapBytes;
-	size_t pxb_init_bytes = pyr::kBufferInitBytes;
+	size_t pxb_init_bytes = pyr::kDecodedInitBytes;
 	size_t pxb_cap_bytes = pyr::kBufferCapBytes;
 // Each cap is independent; zero means unlimited. Render and owned rasters are
 // outside these cache budgets. Pools retain their capacity until eviction.
