@@ -95,29 +95,12 @@ and their overviews to sRGB. It defaults to off, and each viewer remembers the
 setting. Changing it refreshes the current view and reuses the tile caches.
 The checkbox is unchecked and disabled when the selected view has no usable
 profile. Your saved choice returns when you select a profiled view.
-Desktop, WebAssembly and HTTP rendering use the same bundled skcms converter.
-skcms converts each profile once, into a 33³ grid of sRGB values
-(`display_icc.cpp`). Grid nodes are packed towards black (spacing `u^2.2`),
-where a linear-light source meets the steep sRGB toe. A process-wide cache
-holds the grids of the last four profiles. Each frame is then a tetrahedral
-interpolation, split into row blocks on up to eight threads; WebAssembly stays
-on one thread. The result is within one 8-bit code of a direct skcms
-conversion, which `display_icc_test.cpp` checks with matrix/TRC profiles of
-gamma 1.0, 1.8 and 2.2 and with the fixture profile. To omit it, build with `-DPYRA_PVUE_WITH_ICC=OFF`. A browser client built
-without ICC uses the HTTP renderer for requests with ICC enabled.
 
-PyrA selects the profile for the resolution that supplied the RGB samples.
-TIFF-based slides can carry profiles in image directories. DICOM uses the
-profile tied to the optical path. The OpenSlide backend uses the slide profile
-and preserves premultiplied coverage. The browser receives the profile in the
-geometry blob. Conversion uses the profile's input sample range before RGB16
-is narrowed and leaves uncovered parts of the view black.
-
-Missing, invalid and unsupported profiles use the usual display conversion.
-Grey planes, named-channel composites and individual gallery member profiles
-use their existing display rules. JPEG XL levels use the existing codec output
-color path. Raw API reads, analysis, stored tile delivery and writers use the
-underlying samples.
+The desktop viewer, the HTTP renderer and the WebAssembly client share one
+conversion, within one 8-bit code of skcms. Views without a usable profile,
+grey planes and channel composites display as before. To leave it out, build
+with `-DPYRA_PVUE_WITH_ICC=OFF`. See [ICC display](../docs/icc-display.md) for
+where profiles come from, how the conversion works and what it excludes.
 
 ## Serving the client
 
