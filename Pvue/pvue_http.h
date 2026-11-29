@@ -8,13 +8,10 @@
 // HTTP stack: the geometry and stored tiles are addressed by a slide generation
 // (a stale one is answered 410 Gone), immutable, and served by enough workers.
 
+#include "pvue_view.h"
+
 namespace pyra::pvue {
 
-// Both raster axes of a rendered view; the client renders within the same bound.
-inline constexpr auto kMaxRenderEdge = 4096u;
-// The longest edge of an overview (minimap) render.
-inline constexpr auto kOverviewEdge = 256u;
-//
 // HTTP workers, and requests that may wait for one. cpp-httplib holds a worker
 // for each open keep-alive connection. A browser keeps six per host, but other
 // clients open new sockets while idle ones still hold workers (Node's fetch: 55 s

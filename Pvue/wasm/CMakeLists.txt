@@ -18,6 +18,7 @@ target_compile_definitions(pvue_client PRIVATE PYRA_CLIENT_MAX_THREADS=${PYRA_CL
 set(pvue_client_exports _malloc _free _pvue_client_open _pvue_client_close
 	_pvue_client_composite_count _pvue_client_composite_planes _pvue_client_put
 	_pvue_client_take_missing _pvue_client_missing _pvue_client_render _pvue_client_render_display
+	_pvue_client_icc_supported
 	_pvue_client_decode _pvue_client_pixels _pvue_client_width _pvue_client_height _pvue_client_error
 	_pvue_client_cache)
 list(JOIN pvue_client_exports "," pvue_client_export_list)
@@ -35,11 +36,14 @@ target_link_options(pvue_client PRIVATE
 # The notices of the bundled libjxl (Deps/libjxl, built into the codec SDK) and
 # of the libraries it bundles travel with the client in third-party/, laid out
 # as the native install's notices, which the viewer installs them beside.
-if(PYR_WITH_JXL)
+if(PYR_WITH_JXL OR PYRA_PVUE_WITH_ICC)
 	set(pyra_jxl_source "${PROJECT_SOURCE_DIR}/Deps/libjxl")
-	set(pyra_jxl_notices libjxl:LICENSE libjxl:PATENTS libjxl:SOURCE-NOTICES.txt
+	set(pyra_jxl_notices skcms:third_party/skcms/LICENSE)
+	if(PYR_WITH_JXL)
+		set(pyra_jxl_notices libjxl:LICENSE libjxl:PATENTS libjxl:SOURCE-NOTICES.txt
 		highway:third_party/highway/LICENSE highway:third_party/highway/LICENSE-BSD3
 		brotli:third_party/brotli/LICENSE skcms:third_party/skcms/LICENSE)
+	endif()
 	foreach(notice IN LISTS pyra_jxl_notices)
 		string(REPLACE ":" ";" notice "${notice}")
 		list(GET notice 0 component)

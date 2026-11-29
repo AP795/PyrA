@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "img_codec.h"
+#include "render_coverage.h"
 #include "wsi.h"
 #include "wsi_tile_pipeline.h"
 
@@ -332,6 +333,8 @@ static void BlitTileIntoRender ( const Rtlbr<int> &tile_rect,
 	auto intersection = IntersectRect( render.lr, source_rect );
 	if (intersection.is_empty())
 		return;
+	if (render.coverage)
+		render.coverage->mark( intersection );
 
 	auto copy_w = intersection.br.x - intersection.tl.x;
 	auto src_x = intersection.tl.x - tile_rect.tl.x;
@@ -727,7 +730,7 @@ constexpr auto kParallelSamplePixels = size_t{ 256 } * 1024;
 template <typename pixeltype>
 static Pwhl<pixeltype> SampleFromCachedTiles ( WsiLoader &loader, Ppyr &pyramid,
 	const PlaneSel &sel, float microns_per_pixel, const Rtlbr<float> &subrect,
-	const Dim2D<int> &target, Pwhl<pixeltype> *destination )
+	const Dim2D<int> &target, Pwhl<pixeltype> *destination, RenderCoverage *coverage )
 {
 	if (!pyramid.use_pixbf || target.w <= 0 || target.h <= 0)
 		return {};
@@ -801,6 +804,10 @@ static Pwhl<pixeltype> SampleFromCachedTiles ( WsiLoader &loader, Ppyr &pyramid,
 			SampleTileRows( job, band * kSampleBandRows,
 				std::min( target.h, ( band + 1 ) * kSampleBandRows ), segments[worker] );
 	} );
+	if (coverage) {
+		coverage->begin( level );
+		coverage->mark( frame );
+	}
 	pyramid.stats.renders++;
 	pyramid.stats.requested_tiles += (uint64_t)plan.tiles.size();
 	pyramid.stats.last_render_level = level_no;
@@ -841,7 +848,7 @@ Pwhl<pixeltype> WsiLoader::Generate (
 	const Rtlbr<float> &subrect,
 	const Dim2D<int> *target_size,
 	const PlaneSel &sel,
-	Pwhl<pixeltype> *destination )
+	Pwhl<pixeltype> *destination, RenderCoverage *coverage )
 {
 	const auto operation = std::scoped_lock( *pyramid.render_mutex_ );
 	auto in_flight_guard = WsiGenerateInFlightGuard{};
@@ -877,12 +884,13 @@ Pwhl<pixeltype> WsiLoader::Generate (
 	const auto target = Dim2D<int>{ target_w, target_h };
 	if (!render) {
 		auto direct = SampleFromCachedTiles<pixeltype>( *this, pyramid, sel,
-			microns_per_pixel, subrect, target, destination );
+			microns_per_pixel, subrect, target, destination, coverage );
 		if (direct.p)
 			return direct;
 	}
 
 	Render<pixeltype> local_render;
+	local_render.coverage = coverage;
 	auto &active_render = render ? *render : local_render;
 // Without a caller's Render nothing reuses the frame: size it to the samples.
 	auto span = GenerateSpan( pyramid, active_render, microns_per_pixel, subrect,
@@ -1172,6 +1180,8 @@ Pwhl<pixeltype> WsiLoader::GenerateSpan (
 		}
 
 		auto &level = pyramid.levels[best_lvl_idx];
+		if (active_render->coverage)
+			active_render->coverage->begin( level );
 		const auto *stack = find_plane( pyramid, sel );
 // Each plane's finest level is its final fallback, wherever it is in the store.
 		const auto is_finest = stack && !stack->ladder.empty() && best_lvl_idx == stack->ladder.front();
@@ -1302,31 +1312,31 @@ Pwhl<pixeltype> WsiLoader::GenerateSpan (
 // Instantiated once per pixel type the application renders with, as in wsi.cpp.
 
 template Pwhl<Rgb> WsiLoader::Generate<Rgb> ( Ppyr &, Render<Rgb> *, float,
-	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<Rgb> * );
+	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<Rgb> *, RenderCoverage * );
 template Pwhl<Rgb> WsiLoader::GenerateSpan<Rgb> ( Ppyr &, Render<Rgb> &, float,
 	const Rtlbr<float> &, const PlaneSel &, const Dim2D<int> *, int );
 template Pwhl<Rgb> WsiLoader::GenerateSourceGrid<Rgb> ( Ppyr &, float,
 	const Rtlbr<float> &, Rtlbr<float> *, const PlaneSel & );
 template Pwhl<uint8_t> WsiLoader::Generate<uint8_t> ( Ppyr &, Render<uint8_t> *, float,
-	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<uint8_t> * );
+	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<uint8_t> *, RenderCoverage * );
 template Pwhl<uint8_t> WsiLoader::GenerateSpan<uint8_t> ( Ppyr &, Render<uint8_t> &, float,
 	const Rtlbr<float> &, const PlaneSel &, const Dim2D<int> *, int );
 template Pwhl<uint8_t> WsiLoader::GenerateSourceGrid<uint8_t> ( Ppyr &, float,
 	const Rtlbr<float> &, Rtlbr<float> *, const PlaneSel & );
 template Pwhl<uint16_t> WsiLoader::Generate<uint16_t> ( Ppyr &, Render<uint16_t> *, float,
-	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<uint16_t> * );
+	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<uint16_t> *, RenderCoverage * );
 template Pwhl<uint16_t> WsiLoader::GenerateSpan<uint16_t> ( Ppyr &, Render<uint16_t> &, float,
 	const Rtlbr<float> &, const PlaneSel &, const Dim2D<int> *, int );
 template Pwhl<uint16_t> WsiLoader::GenerateSourceGrid<uint16_t> ( Ppyr &, float,
 	const Rtlbr<float> &, Rtlbr<float> *, const PlaneSel & );
 template Pwhl<float> WsiLoader::Generate<float> ( Ppyr &, Render<float> *, float,
-	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<float> * );
+	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<float> *, RenderCoverage * );
 template Pwhl<float> WsiLoader::GenerateSpan<float> ( Ppyr &, Render<float> &, float,
 	const Rtlbr<float> &, const PlaneSel &, const Dim2D<int> *, int );
 template Pwhl<float> WsiLoader::GenerateSourceGrid<float> ( Ppyr &, float,
 	const Rtlbr<float> &, Rtlbr<float> *, const PlaneSel & );
 template Pwhl<Rgb16> WsiLoader::Generate<Rgb16> ( Ppyr &, Render<Rgb16> *, float,
-	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<Rgb16> * );
+	const Rtlbr<float> &, const Dim2D<int> *, const PlaneSel &, Pwhl<Rgb16> *, RenderCoverage * );
 template Pwhl<Rgb16> WsiLoader::GenerateSpan<Rgb16> ( Ppyr &, Render<Rgb16> &, float,
 	const Rtlbr<float> &, const PlaneSel &, const Dim2D<int> *, int );
 template Pwhl<Rgb16> WsiLoader::GenerateSourceGrid<Rgb16> ( Ppyr &, float,

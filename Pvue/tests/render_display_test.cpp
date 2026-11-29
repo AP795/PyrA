@@ -10,6 +10,7 @@
 #include <pyra/pyra.h>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <stdexcept>
@@ -211,6 +212,66 @@ void test_render_display_channels_without_rgb_are_single ()
 		require( recipe_of( slides.native, plane ).kind == pyra::pvue::DisplayKind::Gray, "two channels were composed" );
 }
 
+
+void check_icc_frame ( const char *fixture, int scale, bool deep, bool valid )
+{
+	auto slides = Slides( fixture );
+	auto raw = pyra::pvue::Frame{};
+	auto managed = pyra::pvue::Frame{};
+	auto remote = pyra::pvue::Frame{};
+	auto error = std::string{};
+	const auto view = pyra::pvue::ViewRect{ -2.0 * scale, 0, 1248 + 2.0 * scale, 8.0 * scale, double( scale ) };
+	for (auto *slide : { slides.native, slides.remote }) {
+		auto planes = std::vector<pyra::pvue::PlaneDesc>{};
+		auto gallery = false;
+		require( pyra::pvue::slide_planes( slide, &planes, &gallery, &error ) && planes.size() == 1, error );
+		require( planes.front().icc_available == ( valid && pyra::pvue::kIccSupported ),
+			"Usable ICC availability does not match the profile" );
+	}
+	require( pyra::pvue::render_plane( slides.native, 0, view, &raw, &error ) == PYRA_OK, error );
+	require( pyra::pvue::render_plane( slides.native, 0, view, &managed, &error, true ) == PYRA_OK, error );
+	require( raw.samples == managed.samples, "ICC changed raw image samples" );
+	pyra_status status = PYRA_INCOMPLETE;
+	for (auto pass = 0; pass < 8 && status == PYRA_INCOMPLETE; ++pass) {
+		status = pyra::pvue::render_plane( slides.remote, 0, view, &remote, &error, true );
+		if (status == PYRA_INCOMPLETE)
+			require( slides.feed(), "Incomplete ICC frame asked for no tiles" );
+	}
+	require( status == PYRA_OK && remote.rgba == managed.rgba, "Remote and native ICC frames differ: " + error );
+	if (!valid || !pyra::pvue::kIccSupported) {
+		require( raw.rgba == managed.rgba, "Disabled or unusable profile changed display pixels" );
+		return;
+	}
+	const auto check_pixel = [&] ( const auto &frame, int x, const std::array<int, 3> &expected, int tolerance ) {
+		const auto pixel = size_t( 2 + x / scale ) * 4;
+		for (auto c = 0u; c < expected.size(); ++c)
+			require( std::abs( int( frame.rgba[pixel + c] ) - expected[c] ) <= tolerance,
+				std::format( "{} at mpp {}, x {}, component {} is {} rather than {}",
+					fixture, scale, x, c, frame.rgba[pixel + c], expected[c] ) );
+		require( frame.rgba[pixel + 3] == 255, "Wrong opacity" );
+	};
+	check_pixel( raw, 512, deep ? std::array{ 0, 127, 255 } : std::array{ 128, 128, 128 }, 0 );
+	check_pixel( managed, 512, deep ? std::array{ 59, 191, 255 } : std::array{ 191, 191, 191 }, 1 );
+	check_pixel( managed, 0, { 56, 56, 56 }, 1 );
+	check_pixel( managed, 1200, { 0, 0, 0 }, 0 );
+	check_pixel( managed, -2 * scale, { 0, 0, 0 }, 0 );
+}
+
+
+void test_render_icc ()
+{
+	check_icc_frame( "icc_rgb8.ptf", 1, false, true );
+	check_icc_frame( "icc_rgb8.ptf", 2, false, true );
+	check_icc_frame( "icc_invalid.ptf", 1, false, false );
+	if (std::filesystem::exists( g_output / "icc_rgb16.ptf" ))
+		check_icc_frame( "icc_rgb16.ptf", 1, true, true );
+	auto unprofiled = Slides( "rgb8.ptf" );
+	auto planes = std::vector<pyra::pvue::PlaneDesc>{};
+	auto gallery = false;
+	require( pyra::pvue::slide_planes( unprofiled.native, &planes, &gallery, nullptr ) &&
+		!planes.empty() && !planes.front().icc_available, "A slide without an ICC profile reported one" );
+}
+
 } // namespace
 
 
@@ -224,5 +285,6 @@ bool run_render_display_tests ( const std::filesystem::path &output )
 	passed &= run_case( "test_render_whole_slide_remote_keeps_coarse_level", test_render_whole_slide_remote_keeps_coarse_level );
 	passed &= run_case( "test_render_display_channels_without_rgb_are_single",
 		test_render_display_channels_without_rgb_are_single );
+	passed &= run_case( "test_render_icc", test_render_icc );
 	return passed;
 }

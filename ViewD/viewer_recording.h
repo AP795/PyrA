@@ -41,6 +41,7 @@ struct PlaneInfo {
 	pyra_pixel_format pixel_format = 0;
 	double max_sample_value = 1;
 	bool z_is_index = false;
+	bool icc_available = false;
 };
 
 // The render requests of one Record, with the planes and the slide they were

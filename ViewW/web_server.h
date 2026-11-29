@@ -26,9 +26,12 @@ using pvue::kKeepAliveSeconds;
 using pvue::kMaxRenderEdge;
 using pvue::kOverviewEdge;
 using pvue::kStaleGenerationStatus;
-// Halo band around each viewer frame, percent of the view's raster width.
-inline constexpr auto kViewHaloDefaultPercent = 20;
-inline constexpr auto kViewHaloMaxPercent = 50;
+// What every Pvue viewer shows alike (Pvue/pvue_view.h), sent to the page with /api/state.
+using pvue::kCacheMaxMiB;
+using pvue::kColourChannel;
+using pvue::kRenderDelayMs;
+using pvue::kViewHaloDefaultPercent;
+using pvue::kViewHaloMaxPercent;
 //
 // Browser sessions: each holds its own slide, caches included, so the count bounds
 // the server's memory. A session unused this long is closed when a new browser

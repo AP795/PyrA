@@ -24,6 +24,79 @@ function pvue(globals = {}) {
 
 const view = {epoch: 1, generation: 4, plane: 2, display: false, x: 100, y: 50, width: 640, height: 480, mpp: 1};
 
+function worker(fetch, overrides = {}) {
+	const messages = [];
+	const module = {
+		HEAPU8: new Uint8Array(32), HEAPU32: new Uint32Array(4),
+		_malloc: () => 0, _free() {}, _pvue_client_open: () => 0,
+		_pvue_client_composite_planes: () => 0, _pvue_client_composite_count: () => 0, ...overrides
+	};
+	const context = vm.createContext({URL, URLSearchParams, AbortController, fetch, onmessage: null,
+		self: {location: {href: 'http://localhost/pvue_worker.js'}},
+		importScripts() {}, createPvueClient: async () => module, setTimeout() {}, performance: {now: () => 0},
+		postMessage: message => messages.push(message)});
+	vm.runInContext(fs.readFileSync(path.join(__dirname, 'pvue_worker.js'), 'utf8'), context);
+	const send = data => context.onmessage({data});
+	const open = generation => send({type: 'open', generation, urls: {geometry: '/geometry/{generation}',
+		tile: '/tile/{generation}/{level}/{tile}', render: '/render'}});
+	return {messages, open, send};
+}
+
+function byteResponse(byte, headers = {}) {
+	return {ok: true, headers: {get: name => headers[name] ?? null},
+		arrayBuffer: async () => Uint8Array.of(byte).buffer};
+}
+
+test('test_pvue_worker_discards_tiles_after_a_slide_switch', async () => {
+	const tick = () => new Promise(setImmediate);
+	let release;
+	const tile = new Promise(resolve => { release = resolve; });
+	let fetching;
+	let geometry;
+	const inserted = [];
+	const {messages, send, open} = worker(async (url, {signal}) => {
+		if (url.startsWith('/geometry/')) return byteResponse(Number(url.at(-1)));
+		assert.equal(url, '/tile/1/0/0');
+		fetching = signal;
+		return tile;
+	}, {
+		_pvue_client_open() { geometry = this.HEAPU8[0]; return 0; },
+		_pvue_client_render: () => 6, _pvue_client_take_missing: () => 1,
+		_pvue_client_missing: () => 0,
+		_pvue_client_put() { inserted.push([this.HEAPU8[0], geometry]); return 0; }
+	});
+	open(1);
+	await tick();
+	send({type: 'render', request: {...view, generation: 1, id: 1}});
+	await tick();
+	assert.ok(fetching);
+	open(2);
+	assert.equal(fetching.aborted, true);
+	release(byteResponse(1));
+	await tick();
+	assert.deepEqual(inserted, []);
+	assert.equal(geometry, 2);
+	assert.deepEqual(messages.filter(message => message.type === 'opened').map(message => message.generation), [1, 2]);
+	assert.equal(messages.some(message => ['frame', 'error'].includes(message.type)), false);
+});
+
+test('test_pvue_worker_propagates_composite_and_incomplete_server_frame', async () => {
+	let renderUrl;
+	const {messages, send, open} = worker(async url => {
+		if (url.startsWith('/geometry/')) return byteResponse(1);
+		renderUrl = new URL(url, 'http://localhost');
+		return byteResponse(1, {'X-Pyra-Width': '1', 'X-Pyra-Height': '1', 'X-Pyra-Incomplete': '1'});
+	});
+	open(view.generation);
+	send({type: 'server', request: {...view, display: true, id: 1}});
+	await new Promise(setImmediate);
+	assert.equal(renderUrl.searchParams.get('display'), 'true');
+	assert.equal(renderUrl.searchParams.get('generation'), String(view.generation));
+	const frame = messages.find(message => message.type === 'frame');
+	assert.equal(frame.server, true);
+	assert.equal(frame.complete, false);
+});
+
 test('test_pvue_halo_request_extends_view_by_fraction', () => {
 	const {Pvue} = pvue();
 	const halo = Pvue.haloRequest(view, 20, 4096);
@@ -51,6 +124,133 @@ test('test_pvue_display_view_is_not_served_by_plane_frame', () => {
 	assert.equal(Pvue.servesView(prepared, {...view, display: true}, 20), false);
 	assert.equal(Pvue.needsRender({complete: true, request: prepared}, null, {...view, display: true}, 20), true);
 	assert.equal(Pvue.needsRender({complete: true, request: prepared}, null, view, 20), false);
+});
+
+// The cases of ../tests/vectors/ that the C++ tests check on the C++ rules
+// (tests/vectors.h): "kind word... -> result"; "-" is an unknown figure.
+function vectors(name, kind) {
+	const lines = fs.readFileSync(path.join(__dirname, '..', 'tests', 'vectors', name), 'utf8').split(/\r?\n/);
+	const found = lines.filter(line => line && !line.startsWith('#')).map(line => {
+		const arrow = line.indexOf('->');
+		const words = line.slice(0, arrow).trim().split(/\s+/);
+		const result = line.slice(arrow + 2).trim();
+		return {line, kind: words[0], words: words.slice(1), result, input: words.slice(1).map(Number),
+			output: result.split(/\s+/).map(Number)};
+	}).filter(vector => vector.kind === kind);
+	assert.ok(found.length > 0, `no ${kind} vectors`);
+	return found;
+}
+const rectAt = (values, at) => ({x: values[at], y: values[at + 1], width: values[at + 2], height: values[at + 3], mpp: values[at + 4]});
+const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+
+test('test_pvue_frame_halo_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'halo')) {
+		const halo = Pvue.haloRequest(rectAt(input, 0), input[5], input[6]);
+		assert.ok([halo.x, halo.y, halo.width, halo.height].every((value, i) => near(value, output[i])) &&
+			halo.mpp === input[4], line);
+	}
+});
+
+test('test_pvue_frame_covered_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'covered'))
+		assert.equal(Pvue.coversRect(rectAt(input, 0), rectAt(input, 5)), output[0] !== 0, line);
+});
+
+test('test_pvue_frame_served_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'served'))
+		assert.equal(Pvue.servesRect(rectAt(input, 0), rectAt(input, 5)), output[0] !== 0, line);
+});
+
+test('test_pvue_frame_overview_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'overview')) {
+		const overview = Pvue.overviewRect(rectAt(input, 0), input[4]);
+		assert.ok(near(overview.mpp, output[0]) && overview.x === input[0] && overview.width === input[2], line);
+	}
+});
+
+const stat = word => word === '-' ? null : Number(word);
+const cacheRow = (words, at) => ({bytes: stat(words[at]), cap: stat(words[at + 1]), held: stat(words[at + 2]),
+	hits: stat(words[at + 3]), misses: stat(words[at + 4]), bypassed: stat(words[at + 5])});
+
+test('test_pvue_cache_text_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, words, result} of vectors('cache_text.txt', 'cache'))
+		assert.equal(Pvue.cacheText(cacheRow(words, 0)), result, line);
+});
+
+test('test_pvue_cache_title_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, words, result} of vectors('cache_text.txt', 'title'))
+		assert.equal(Pvue.cacheTitle(cacheRow(words, 1), words[0] === 'c'), result, line);
+});
+
+test('test_pvue_cache_level_text_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, result} of vectors('cache_text.txt', 'level'))
+		assert.equal(Pvue.levelText({level: input[0], synthetic: input[1] !== 0, compressedTiles: input[2],
+			decodedTiles: input[3], decodedSlots: input[4]}), result, line);
+});
+
+// view_nav.h's limits, as the server's /api/state sends them.
+const kNavLimits = {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3, zoom_in_limit: 64, zoom_out_limit: 64,
+	wheel_max_notches: 10, key_pan: 0.25};
+const navPlane = (values, at) => ({x: values[at], y: values[at + 1], width: values[at + 2], height: values[at + 3],
+	mpp: values[at + 4]});
+const navView = (values, at) => ({x: values[at], y: values[at + 1], mpp: values[at + 2]});
+function expectView(got, output, line) {
+	assert.ok(near(got.x, output[0]) && near(got.y, output[1]) && near(got.mpp, output[2]),
+		`${line}\n  gave ${got.x} ${got.y} ${got.mpp}`);
+}
+
+test('test_pvue_nav_fit_zoom_pan_native_vectors', () => {
+	const {Pvue} = pvue();
+	const nav = Pvue.nav(kNavLimits);
+	for (const {line, input, output} of vectors('view_nav.txt', 'fit'))
+		expectView(nav.fit(navPlane(input, 0), input[5], input[6]), output, line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'zoom'))
+		expectView(nav.zoom(navView(input, 5), navPlane(input, 0), input[8], input[9], input[10], input[11], input[12]),
+			output, line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'pan'))
+		expectView(nav.pan(navView(input, 5), navPlane(input, 0), input[8], input[9]), output, line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'native'))
+		expectView(nav.native(navView(input, 5), navPlane(input, 0)), output, line);
+});
+
+test('test_pvue_nav_wheel_and_step_vectors', () => {
+	const {Pvue} = pvue();
+	const nav = Pvue.nav(kNavLimits);
+	for (const {line, input, output} of vectors('view_nav.txt', 'wheel'))
+		assert.ok(near(nav.wheelFactor(input[0], input[1]), output[0]), line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'step'))
+		assert.equal(nav.zoomStep(input[0]), output[0], line);
+});
+
+test('test_pvue_nav_minimap_vectors', () => {
+	const {Pvue} = pvue();
+	const nav = Pvue.nav(kNavLimits);
+	for (const {line, input, output} of vectors('view_nav.txt', 'minimap')) {
+		const box = nav.minimapBox(input[0], input[1], input[2], input[3]);
+		assert.ok([box.x, box.y, box.width, box.height, box.scale].every((value, i) => near(value, output[i])), line);
+	}
+	for (const {line, input, output} of vectors('view_nav.txt', 'minimetric')) {
+		const box = {x: input[0], y: input[1], width: input[2], height: input[3], scale: input[4]};
+		const point = nav.minimapMetric(box, navPlane(input, 5), input[10], input[11]);
+		assert.ok(near(point.x, output[0]) && near(point.y, output[1]), `${line}\n  gave ${point.x} ${point.y}`);
+	}
+});
+
+test('test_pvue_nav_readout_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, result} of vectors('view_nav.txt', 'zoomtext'))
+		assert.equal(Pvue.zoomText(input[0], input[1]), result, line);
+	for (const {line, input, result} of vectors('view_nav.txt', 'resolution'))
+		assert.equal(Pvue.resolutionText(input[0]), result, line);
+	for (const {line, input, result} of vectors('view_nav.txt', 'position'))
+		assert.equal(Pvue.positionText(input[0], input[1]), result, line);
 });
 
 test('test_pvue_fill_template_encodes_values', () => {
@@ -95,7 +295,7 @@ test('test_pvue_client_failure_is_per_view_kind', () => {
 	client.message({type: 'error', generation: 4, plane: 2, display: true, message: 'no'});
 	assert.equal(client.usable({...view, display: true}), false);
 	assert.equal(client.usable(view), true);
-	assert.equal(client.decodes({...view, display: true}), false);
+	assert.equal(client.decodes({...view, display: true}), true);
 	assert.equal(errors.length, 1);
 });
 

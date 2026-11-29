@@ -18,10 +18,11 @@ public:
 	virtual ~OpenSlideReader () = default;
 	virtual const pyra_plane_info &plane () const = 0;
 	virtual const std::vector<std::pair<std::string, std::string>> &properties () const = 0;
+	virtual const std::vector<uint8_t> &icc_profile () const = 0;
 // Returns layout.capacity_bytes of packed RGB8 owned by the reader, valid until
 // its next render. A throw leaves the caller's destination untouched.
 	virtual const unsigned char *render ( const pyra_image_request &request,
-		const pyra_image_layout &layout ) = 0;
+		const pyra_image_layout &layout, uint8_t *coverage ) = 0;
 };
 
 class OpenSlideContext {

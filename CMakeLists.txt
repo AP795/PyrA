@@ -33,6 +33,7 @@ option(PYR_WITH_JXR      "JPEG XR CZI sub-blocks (bundled jxrlib, BSD)"         
 option(PYR_WITH_ZSTD     "zstd CZI sub-blocks (bundled zstd decoder, BSD)"      ON)
 option(PYRA_BUILD_GUI_TEST "Build the optional Qt Widgets viewer/evaluator" OFF)
 option(PYRA_BUILD_WEB_TEST "Build the optional localhost browser viewer (no Qt)" OFF)
+option(PYRA_PVUE_WITH_ICC "Enable embedded ICC profile conversion in Pvue" ON)
 option(PYRA_BUILD_BRIDGE "Build pyra_process, the Python processing bridge (writes into DICOM slides with PYR_WITH_DCMTK)" ON)
 set(PYRA_VIEWER_IMAGE_DIRECTORY "${PROJECT_SOURCE_DIR}/tst_in" CACHE PATH "Default image directory for the desktop and web viewers")
 set(PYRA_TEST_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/test_out" CACHE PATH "Directory for generated test artifacts")

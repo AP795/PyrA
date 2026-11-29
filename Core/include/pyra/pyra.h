@@ -146,6 +146,16 @@ typedef struct pyra_image_buffer {
 	size_t row_stride_bytes;
 } pyra_image_buffer;
 
+typedef struct pyra_image_color_info {
+	uint32_t struct_size;
+	uint8_t *coverage;
+	size_t coverage_capacity_bytes;
+	const uint8_t *icc_profile;
+	size_t icc_profile_size;
+	double max_sample_value;
+	uint32_t premultiplied;
+} pyra_image_color_info;
+
 typedef struct pyra_context_stats {
 	uint32_t struct_size;
 	uint64_t compressed_cache_bytes;
@@ -372,6 +382,11 @@ PYRA_API pyra_status pyra_get_plane_count ( pyra_wsi *wsi,
 // channel/key/value pointers are borrowed and valid until this WSI handle closes.
 PYRA_API pyra_status pyra_get_plane_info ( pyra_wsi *wsi, uint32_t plane_index,
 	pyra_plane_info *info, pyra_error *error );
+// Profile of an RGB level, numbered finest first within its plane. A level
+// without an applicable profile returns a null pointer and zero size on OK.
+// Profile bytes are borrowed until the WSI handle closes. No tiles are read.
+PYRA_API pyra_status pyra_get_level_icc_profile ( pyra_wsi *wsi, uint32_t plane_index,
+	uint32_t level_index, const uint8_t **profile, size_t *size, pyra_error *error );
 PYRA_API pyra_status pyra_get_property_count ( pyra_wsi *wsi,
 	uint32_t *count, pyra_error *error );
 PYRA_API pyra_status pyra_get_property ( pyra_wsi *wsi, uint32_t index,
@@ -391,6 +406,15 @@ PYRA_API pyra_status pyra_get_image_layout ( pyra_wsi *wsi,
 PYRA_API pyra_status pyra_get_image ( pyra_wsi *wsi,
 	const pyra_image_request *request, const pyra_image_buffer *destination,
 	pyra_error *error );
+
+// Same samples as pyra_get_image, with the selected resolution's applicable
+// embedded RGB profile. Its bytes remain valid until the slide handle closes.
+// With a profile present, optional coverage is width*height packed bytes
+// (0 for background, 255 for opaque samples, intermediate for premultiplied RGB).
+// The profile and sample range are returned on OK and INCOMPLETE.
+PYRA_API pyra_status pyra_get_image_with_color_info ( pyra_wsi *wsi,
+	const pyra_image_request *request, const pyra_image_buffer *destination,
+	pyra_image_color_info *color, pyra_error *error );
 
 // Remote ("sister") slides. A server holding the file describes an open slide
 // once with pyra_get_geometry and serves each tile's stored bytes unchanged with

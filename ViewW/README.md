@@ -36,7 +36,15 @@ runs in the background. `POST /api/generate` starts it with `format=ptf`
 `tiled`/`untiled` flags. `GET /api/generate`
 reports tile (or strip) progress, and `POST /api/generate-cancel` stops it. One
 generation runs at a time, and an existing file name is refused.
-The existing Qt evaluator remains available for recording/replay.
+**Record**, **Stop** and **Replay** on the toolbar work as in the Qt viewer.
+Record keeps the view requests sent for the open slide. Stop, Esc, or opening
+another slide saves the recording in this browser (`pyra.recording`). On each
+open, the server checks that the selected channels and focal positions exist and
+their bounds cover the recorded positions. An incompatible slide shows the first
+mismatch in the status area and keeps the recording available for the next
+compatible slide, including the original. Replay sends the requests in order and
+times each from dispatch to its final frame. The report counts incomplete frames
+and render failures. Plane changes and new opens are disabled while replay runs.
 
 **Analyse…** runs the Python processing bridge
 ([docs/python-bridge.md](../docs/python-bridge.md)) on the open DICOM
@@ -165,8 +173,7 @@ When the viewer is built with the browser client (below), views are rendered in
 the browser. The server sends each tile as it is stored in the slide, unchanged;
 the browser decodes and renders it with PyrA's own reader and Pvue's display rule
 ([Pvue/README.md](../Pvue/README.md)), compiled to WebAssembly, so the pixels are
-the server's. The server never decodes for views, and a revisited area costs no
-transfer.
+the server's. A revisited area can be served from the browser's tile cache.
 
 - `GET /api/geometry?generation=N` returns the slide's geometry (levels and tile
   rectangles), from which the browser builds its copy of the slide
@@ -178,8 +185,9 @@ transfer.
   encoded 512-pixel tiles. Both URLs name the slide generation and are cached as
   immutable; a stale generation returns 410.
 - A Web Worker (Pvue's `pvue_worker.js`) runs the client. For each view it renders
-  what it holds and shows it, fetches the missing tiles (six at a time, a
-  browser's connections per host), and renders again until the view is complete.
+  what it holds, fetches the missing tiles (six at a time), and renders again.
+  The worker sends the final frame and its completion status to the page. Opening
+  another slide cancels the old fetches and isolates the new slide's tiles.
 - The client keeps 256 MiB in each of its compressed and decoded caches
   (`kClientCacheMiB`). A view whose tiles exceed this cannot complete, so the
   cache must hold one view; uncompressed CZI sub-blocks are the large case.
@@ -192,16 +200,17 @@ transfer.
   resources are same-origin. A page that is not isolated (a proxy dropping the
   headers) or not a secure context (plain http to a remote host) gets no client
   and is rendered by the server.
-- For a plane whose codec the client lacks (JPEG XL in a client built without
-  it), the server renders the view and sends it as a lossless HTJ2K RGB frame (`/api/render?encoding=htj2k`,
-  header `X-Pyra-Encoding`), which the client decodes. Without the client, or
-  before it is ready, the view comes from `/api/render` as raw RGBA, as before.
+- When the client lacks a codec needed by a view, the server renders it and
+  sends a lossless HTJ2K RGB frame when available (`/api/render?encoding=htj2k`,
+  header `X-Pyra-Encoding`). Without a ready client, `/api/render` sends raw RGBA.
+  Both paths preserve the server's `X-Pyra-Incomplete` status. An incomplete
+  navigation frame with a halo is retried once at the exact viewport size.
 - **Colour from channels.** A slide whose channels include R, G and B (named
   so, any case) gets a first entry in the plane list, "Colour (R, G, B)", selected
   when the slide opens; the Z slider moves it between focal positions. The
-  server sends the three monochrome channels' tiles as stored, and the browser
-  composes them; the server never composes, so without the client the entry is
-  absent and single planes are shown. Gallery slides list single planes only.
+  browser normally composes from the three channels' stored tiles. The fallback
+  uses the same Pvue recipe on the server with `display=true`. Gallery slides
+  list single planes only.
 - **Minimap.** Once the client is ready, it renders the minimap's overview as
   well, the colour view included, from the coarsest tiles; before that, or
   without the client, the server renders it.
@@ -276,6 +285,16 @@ transfer.
   the browser rows are those of the last refresh. A cache reset keeps the hits
   counted so far. A closing tab cannot show a dialog: the report is kept
   (`pyra.slideReport.pending`) and shown at the next start.
+- **Per level caches.** With the Per level cache type, a level row follows each
+  side's PBF: the TBF tiles held and the PBF slots used of those allocated at the
+  level last used (for the server, the level of the last tile it sent or
+  rendered; for the browser, the last render's), as the Qt viewer shows it.
+- **Navigation and plane list.** Fit, zoom, 1:1, pan, the minimap and the
+  readouts follow Pvue's rules (`Pvue.nav`, the Qt viewer's too): the centre
+  stays on the slide, and **+**, **−** and a wheel notch zoom by the zoom step
+  in Settings (1.25 by default, `pyra.zoomStep`). The plane list, its labels and
+  the entry a first open selects come from the server (`/api/open` "views",
+  "preferred_view"); the colour entries appear once the client runs.
 - **Side panel.** Drag the bar between the image and the panel (or focus it and
   use the arrow keys) to resize the panel; double-click it for the default
   360 px. The minimap grows with it. This browser remembers the width
@@ -410,8 +429,8 @@ large windows use a coarser bounded raster. A 4096-square display frame is
 copies. These limits bound caller-owned rasters, not overall process memory.
 The regular TIFF/IPX loader can still decode its whole-image tile, as before.
 
-Native render timing measures only `pyra_get_image`, excluding buffer
-allocation, display conversion and transport. Request + display timing adds
+Native render timing measures Pvue's `render_display`: `pyra_get_image` and the
+display conversion, as the Qt viewer's does, excluding transport. Request + display timing adds
 HTTP, browser conversion and canvas drawing; it does not measure compositor
 presentation latency. Minimap renders can warm the shared native tile cache.
 These values are not a measured speed comparison with the Qt viewer.

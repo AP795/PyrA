@@ -166,6 +166,18 @@ display conversion, channel composition, ICC transformation, or range scaling.
 For example, 12-bit sensor samples remain 0..4095 in a 16-bit container.
 `max_sample_value` is the declared/full integer range, or 1.0 for float display.
 
+`pyra_get_image_with_color_info` returns the same raw samples and reports
+the applicable embedded RGB profile and its input maximum for the resolution
+the reader used. Profile bytes are borrowed until the slide handle closes.
+The optional coverage buffer is packed, with one byte per pixel. A value of
+0 indicates background and 255 indicates opaque samples. Intermediate
+values describe premultiplied RGB from OpenSlide. Use this information to
+apply display conversion after reading samples, including on incomplete
+frames. PyrA supplies no coverage data when there is no applicable profile.
+`pyra_get_level_icc_profile` queries the borrowed profile bytes without
+rendering. It takes an index within the selected plane, with the finest
+level first.
+
 For native JPEG tiles without JFIF/Adobe colour markers, the TIFF photometric
 declaration supplies RGB versus YCbCr interpretation. This avoids treating an
 RGB SVS tile with ambiguous JPEG component IDs as YCbCr. Explicit JPEG colour

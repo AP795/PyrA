@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "settings_dialog.h"
+#include "view_compose.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -19,7 +21,7 @@
 namespace pyra::test {
 
 SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide_report, bool slide_open,
-	QWidget *parent )
+	double zoom_step, QWidget *parent, bool apply_icc, bool icc_available )
 	: QDialog( parent ), options_( options )
 {
 	setWindowTitle( tr( "Settings" ) );
@@ -66,6 +68,25 @@ SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide
 		"exits." ), this );
 	report_hint->setWordWrap( true );
 	layout->addWidget( report_hint );
+	if (pyra::pvue::kIccSupported) {
+		icc_ = new QCheckBox( tr( "Apply embedded ICC profile" ), this );
+		icc_->setObjectName( QStringLiteral( "settingsApplyIcc" ) );
+		icc_->setChecked( icc_available && apply_icc );
+		icc_->setEnabled( icc_available );
+		if (!icc_available)
+			icc_->setToolTip( tr( "The selected view has no usable ICC profile." ) );
+		layout->addWidget( icc_ );
+	}
+	auto *navigation = new QFormLayout;
+	zoom_step_ = new QDoubleSpinBox( this );
+	zoom_step_->setObjectName( QStringLiteral( "settingsZoomStep" ) );
+	zoom_step_->setDecimals( 2 );
+	zoom_step_->setSingleStep( 0.05 );
+	zoom_step_->setRange( pyra::pvue::kZoomStepMin, pyra::pvue::kZoomStepMax );
+	zoom_step_->setValue( pyra::pvue::nav_zoom_step( zoom_step ) );
+	zoom_step_->setToolTip( tr( "The zoom factor of a +/- key press or a wheel notch, as in the web viewer." ) );
+	navigation->addRow( tr( "Zoom step" ), zoom_step_ );
+	layout->addLayout( navigation );
 	const auto openslide = options.backend == PYRA_BACKEND_OPENSLIDE;
 	if (openslide)
 		for (auto *field : std::initializer_list<QWidget *>{ tbf_, type_, reset_tbf_, reset_pbf_ }) {
@@ -99,6 +120,9 @@ SettingsChoice SettingsDialog::choice () const
 	if (reset_pbf_->isEnabled() && reset_pbf_->isChecked())
 		choice.resets |= PYRA_CACHE_DECODED;
 	choice.slide_report = report_->isChecked();
+	if (icc_ && icc_->isEnabled())
+		choice.apply_icc = icc_->isChecked();
+	choice.zoom_step = zoom_step_->value();
 	return choice;
 }
 

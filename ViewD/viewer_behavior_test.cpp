@@ -84,8 +84,8 @@ struct Controls {
 	QAction *native_ = nullptr;
 	QAction *replay_ = nullptr;
 	QPlainTextEdit *report_ = nullptr;
-	QProgressBar *tbf_ = nullptr;
-	QProgressBar *pbf_ = nullptr;
+	QLabel *tbf_ = nullptr;
+	QLabel *pbf_ = nullptr;
 };
 
 
@@ -100,15 +100,17 @@ Controls controls ( pyra::test::ViewerWindow &window )
 	}
 	for (auto *edit : window.findChildren<QPlainTextEdit *>())
 		if (edit->accessibleName() == QStringLiteral( "Performance report" )) result.report_ = edit;
-	result.tbf_ = window.findChild<QProgressBar *>( QStringLiteral( "tbfCacheAllocation" ) );
-	result.pbf_ = window.findChild<QProgressBar *>( QStringLiteral( "pbfCacheAllocation" ) );
-	require( result.tbf_ && result.pbf_, "Cache allocation bars are missing" );
+	result.tbf_ = window.findChild<QLabel *>( QStringLiteral( "tbfCacheText" ) );
+	result.pbf_ = window.findChild<QLabel *>( QStringLiteral( "pbfCacheText" ) );
+	require( result.tbf_ && result.pbf_, "Cache rows are missing" );
 	require( result.record_ && result.stop_ && result.native_ && result.replay_ && result.report_, "Viewer controls are missing" );
 	return result;
 }
 
 
-void test_cache_usage_known_allocations_and_colors ( const QDir &directory )
+// The widget's rows are Pvue's cache text (ViewW's Caches panel), checked in
+// full by tests/vectors/cache_text.txt; here, that the widget feeds it.
+void test_cache_usage_rows_and_level ( const QDir &directory )
 {
 	auto widget = pyra::test::CacheUsageWidget{};
 	auto usage = pyra::test::CacheUsage{};
@@ -120,113 +122,66 @@ void test_cache_usage_known_allocations_and_colors ( const QDir &directory )
 	usage.stats->compressed_cache_tiles = 25;
 	usage.occupancy = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
 	usage.occupancy->topology = PYRA_CACHE_ARENA;
-	usage.occupancy->compressed_used_slots = 25;
-	usage.occupancy->compressed_allocated_slots = 100;
-	usage.occupancy->decoded_used_slots = 100;
-	usage.occupancy->decoded_allocated_slots = 200;
 	widget.set_usage( usage );
-	const auto *tbf = widget.findChild<QProgressBar *>( QStringLiteral( "tbfCacheAllocation" ) );
-	const auto *pbf = widget.findChild<QProgressBar *>( QStringLiteral( "pbfCacheAllocation" ) );
-	require( tbf && pbf && tbf->value() * 4 == tbf->maximum() && pbf->value() * 2 == pbf->maximum(),
-		"TBF bytes/budget or PBF occupied/allocated slots were not the bar fractions" );
-	require( tbf->accessibleDescription().contains( QStringLiteral( "25 tiles in" ) ) &&
-		tbf->accessibleDescription().contains( QStringLiteral( "all levels" ) ) &&
-		pbf->accessibleDescription().contains( QStringLiteral( "100 / 200 slots used" ) ) &&
-		pbf->accessibleDescription().contains( QStringLiteral( "Arena" ) ),
-		"Cache bars omitted tiles, slot counts or scope" );
+	const auto *tbf = widget.findChild<QLabel *>( QStringLiteral( "tbfCacheText" ) );
+	const auto *pbf = widget.findChild<QLabel *>( QStringLiteral( "pbfCacheText" ) );
+	const auto *level = widget.findChild<QLabel *>( QStringLiteral( "levelCacheText" ) );
+	require( tbf && pbf && level, "Cache rows are missing" );
+	require( tbf->text() == QStringLiteral( "TBF: 25 / 100 MiB · 25 tiles · 25% full" ) &&
+		pbf->text() == QStringLiteral( "PBF: 0.0 / 200 MiB · 0 tiles · 0% full" ) && level->isHidden(),
+		( "Arena rows are not ViewW's: " + tbf->text().toStdString() + " | " + pbf->text().toStdString() ).c_str() );
+	usage.options.compressed_cache_bytes = uint64_t{ 8 } * 1024 * pyra::test::kBytesPerMiB;
+	usage.stats->compressed_cache_used_bytes = uint64_t{ 6 } * 1024 * pyra::test::kBytesPerMiB;
+	widget.set_usage( usage );
+	require( tbf->text() == QStringLiteral( "TBF: 6144 / 8192 MiB · 25 tiles · 75% full" ),
+		( "TBF did not follow its bytes: " + tbf->text().toStdString() ).c_str() );
+	usage.occupancy->topology = PYRA_CACHE_PER_LEVEL;
+	usage.occupancy->level_index = -1;
+	widget.set_usage( usage );
+	require( !level->isHidden() && level->text() == QStringLiteral( "Level: awaiting first render" ),
+		"Level mode invented a level before any render" );
+	usage.occupancy->level_index = 7;
+	usage.occupancy->synthetic_level = 1;
+	widget.set_usage( usage );
+	require( level->text() == QStringLiteral( "Level 7: synthetic, no tile cache" ),
+		"Synthetic level was shown as a tile cache" );
+	usage.occupancy->synthetic_level = 0;
+	usage.occupancy->compressed_used_slots = 25;
+	usage.occupancy->decoded_used_slots = 3;
+	usage.occupancy->decoded_allocated_slots = 12;
+	widget.set_usage( usage );
+	require( level->text() == QStringLiteral( "Level 7: TBF 25 tiles · PBF 3 / 12 slots (25%)" ) &&
+		tbf->text().startsWith( QStringLiteral( "TBF: 6144 / 8192 MiB" ) ),
+		( "Selected-level share or the slide-wide rows are incorrect: " + level->text().toStdString() ).c_str() );
 	widget.resize( 440, widget.sizeHint().height() );
 	widget.show();
 	pump( 10 );
-	const auto image = widget.grab().toImage();
-	auto blue = 0;
-	auto green = 0;
-	for (auto y = 0; y < image.height(); ++y)
-		for (auto x = 0; x < image.width(); ++x) {
-			const auto pixel = image.pixelColor( x, y );
-			blue += pixel == QColor( "#1976d2" );
-			green += pixel == QColor( "#2e7d32" );
-		}
-	require( blue > 0 && green > 0, "TBF blue and PBF green were not painted" );
-	require( image.save( directory.filePath( QStringLiteral( "images/cache_usage.png" ) ) ),
+	require( widget.grab().save( directory.filePath( QStringLiteral( "images/cache_usage.png" ) ) ),
 		"Cannot save cache usage widget screenshot" );
-// The TBF bar follows the bytes held against the budget; the PBF bar does not
-// change with byte budgets, only with occupied slots.
-	usage.options.compressed_cache_bytes = uint64_t{ 8 } * 1024 * pyra::test::kBytesPerMiB;
-	usage.stats->compressed_cache_used_bytes = uint64_t{ 6 } * 1024 * pyra::test::kBytesPerMiB;
-	usage.options.decoded_cache_bytes = uint64_t{ 8 } * 1024 * pyra::test::kBytesPerMiB;
-	widget.set_usage( usage );
-	require( tbf->value() * 4 == 3 * tbf->maximum() && pbf->value() * 2 == pbf->maximum(),
-		"TBF did not follow its bytes, or PBF occupancy changed with the byte budget" );
-	usage.stats->compressed_cache_used_bytes = usage.options.compressed_cache_bytes;
-	usage.occupancy->decoded_used_slots = usage.occupancy->decoded_allocated_slots;
-	widget.set_usage( usage );
-	pump( 10 );
-	for (const auto *bar : { tbf, pbf })
-		require( bar->value() == bar->maximum() && bar->geometry().left() > 0 &&
-			bar->geometry().right() < widget.width() - 1,
-			"Full cache bar has no visible inset from the window edge" );
-	require( widget.grab().save( directory.filePath( QStringLiteral( "images/cache_usage_full.png" ) ) ),
-		"Cannot save full-cache bar screenshot" );
 }
 
 
 void test_cache_usage_empty_disabled_and_unavailable ()
 {
 	auto widget = pyra::test::CacheUsageWidget{};
-	const auto *tbf = widget.findChild<QProgressBar *>( QStringLiteral( "tbfCacheAllocation" ) );
-	const auto *pbf = widget.findChild<QProgressBar *>( QStringLiteral( "pbfCacheAllocation" ) );
-	require( tbf && pbf && tbf->accessibleDescription().contains( QStringLiteral( "no image" ) ),
-		"Empty viewer displayed stale allocation" );
+	const auto *tbf = widget.findChild<QLabel *>( QStringLiteral( "tbfCacheText" ) );
+	const auto *pbf = widget.findChild<QLabel *>( QStringLiteral( "pbfCacheText" ) );
+	require( tbf && pbf && tbf->text() == QStringLiteral( "TBF: —" ) && pbf->text() == QStringLiteral( "PBF: —" ),
+		"Empty viewer displayed stale figures" );
 	auto usage = pyra::test::CacheUsage{};
 	usage.image_open = true;
 	usage.options.decoded_cache_bytes = 0;
+	usage.stats = pyra_context_stats{ sizeof( pyra_context_stats ) };
 	widget.set_usage( usage );
-	require( pbf->value() == 0 && pbf->accessibleDescription().contains( QStringLiteral( "disabled" ) ) &&
-		tbf->accessibleDescription().contains( QStringLiteral( "unavailable" ) ),
-		"Disabled PBF or missing statistics were shown as measured allocation" );
+	require( pbf->text() == QStringLiteral( "PBF: off" ), "Disabled PBF was shown as a measured cache" );
 	usage.options.backend = PYRA_BACKEND_OPENSLIDE;
 	usage.options.decoded_cache_bytes = 200 * pyra::test::kBytesPerMiB;
-	usage.stats = pyra_context_stats{ sizeof( pyra_context_stats ) };
-	usage.stats->decoded_cache_bytes = PYRA_STAT_UNAVAILABLE;
+	usage.stats->compressed_cache_hits = usage.stats->compressed_cache_misses = PYRA_STAT_UNAVAILABLE;
+	usage.stats->compressed_cache_tiles = usage.stats->decoded_cache_tiles = PYRA_STAT_UNAVAILABLE;
+	usage.stats->decoded_cache_used_bytes = PYRA_STAT_UNAVAILABLE;
 	widget.set_usage( usage );
-	require( tbf->value() == 0 && pbf->value() == 0 &&
-		tbf->accessibleDescription().contains( QStringLiteral( "unavailable (OpenSlide)" ) ) &&
-		pbf->accessibleDescription().contains( QStringLiteral( "200 MiB capacity (OpenSlide)" ) ) &&
-		pbf->accessibleDescription().contains( QStringLiteral( "occupancy unavailable" ) ),
-		"OpenSlide unknown allocation was displayed as an empty measured cache" );
-	usage.options.backend = PYRA_BACKEND_NATIVE;
-	usage.occupancy = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
-	usage.occupancy->topology = PYRA_CACHE_ARENA;
-	usage.occupancy->compressed_used_slots = usage.occupancy->compressed_allocated_slots = 100;
-	usage.stats->compressed_cache_used_bytes = usage.options.compressed_cache_bytes;
-	widget.set_usage( usage );
-	require( tbf->value() == tbf->maximum() && pbf->value() == 0 &&
-		!pbf->accessibleDescription().contains( QStringLiteral( "unavailable" ) ),
-		"Switching back to native did not clear unavailable state" );
-	usage.occupancy->topology = PYRA_CACHE_PER_LEVEL;
-	usage.occupancy->level_index = -1;
-	widget.set_usage( usage );
-	require( pbf->accessibleDescription().contains( QStringLiteral( "awaiting first render" ) ) &&
-		tbf->value() == tbf->maximum(),
-		"Level mode invented a selected pool before any render, or hid the slide's TBF bytes" );
-	usage.occupancy->level_index = 7;
-	usage.occupancy->synthetic_level = 1;
-	widget.set_usage( usage );
-	require( pbf->value() == 0 && pbf->accessibleDescription().contains( QStringLiteral( "Level 7" ) ) &&
-		pbf->accessibleDescription().contains( QStringLiteral( "synthetic level" ) ),
-		"Synthetic level was shown as an allocated tile cache" );
-	usage.occupancy->synthetic_level = 0;
-	usage.occupancy->decoded_used_slots = 3;
-	usage.occupancy->decoded_allocated_slots = 12;
-	widget.set_usage( usage );
-	require( pbf->value() * 4 == pbf->maximum() &&
-		pbf->accessibleDescription().contains( QStringLiteral( "Level 7" ) ) &&
-		tbf->accessibleDescription().contains( QStringLiteral( "all levels" ) ),
-		"Selected-level occupancy or the slide-wide TBF scope is incorrect" );
-	usage.occupancy->decoded_used_slots = usage.occupancy->decoded_allocated_slots = 0;
-	widget.set_usage( usage );
-	require( pbf->accessibleDescription().contains( QStringLiteral( "not allocated" ) ),
-		"Unallocated PBF pool state is incorrect" );
+	require( tbf->text() == QStringLiteral( "TBF: —" ) && pbf->text() == QStringLiteral( "PBF: —" ),
+		"OpenSlide's unknown caches were displayed as measured ones" );
 }
 
 
@@ -256,6 +211,17 @@ void test_settings_dialog_cache_selection ()
 	auto closed = pyra::test::SettingsDialog( options, false, false );
 	closed.findChild<QCheckBox *>( QStringLiteral( "settingsResetTbf" ) )->setChecked( true );
 	require( closed.choice().resets == 0, "Settings reset a cache with no slide open" );
+	if (pyra::pvue::kIccSupported) {
+		for (const auto available : { false, true }) {
+			auto icc_dialog = pyra::test::SettingsDialog( options, false, true,
+				pyra::pvue::kZoomStepDefault, nullptr, true, available );
+			const auto *icc = icc_dialog.findChild<QCheckBox *>( QStringLiteral( "settingsApplyIcc" ) );
+			require( icc && icc->isEnabled() == available && icc->isChecked() == available,
+				"ICC checkbox did not follow profile availability" );
+			require( icc_dialog.choice().apply_icc.has_value() == available,
+				"Disabled ICC checkbox overwrote the preference" );
+		}
+	}
 	options.backend = PYRA_BACKEND_OPENSLIDE;
 	auto openslide = pyra::test::SettingsDialog( options, false, true );
 	require( !openslide.findChild<QSpinBox *>( QStringLiteral( "settingsTbf" ) )->isEnabled() &&
@@ -321,7 +287,7 @@ void test_viewer_settings_reopen_and_reset ( const QDir &directory )
 	} );
 	wait_for( [&] { return window.statusBar()->currentMessage().contains( QStringLiteral( "Caches reset" ) ); },
 		"Reset PBF did not run" );
-	require( ui.pbf_->value() == 0, "Reset PBF left decoded tiles in the cache" );
+	require( ui.pbf_->text().startsWith( QStringLiteral( "PBF: 0.0 / " ) ), "Reset PBF left decoded tiles in the cache" );
 	std::cout << "test_viewer_settings_reopen_and_reset: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
 }
 
@@ -677,7 +643,7 @@ int main ( int argc, char **argv )
 	if (argc != 2)
 		return 2;
 	try {
-		test_cache_usage_known_allocations_and_colors( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_cache_usage_rows_and_level( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_cache_usage_empty_disabled_and_unavailable();
 		test_settings_dialog_cache_selection();
 		test_generate_dialog_options_and_lossless();
@@ -697,8 +663,7 @@ int main ( int argc, char **argv )
 		initial_options.decode_threads = 2;
 		window.open( directory.filePath( QStringLiteral( "coarse.ptf" ) ), initial_options );
 		wait_for( [&] { return ui.native_->isEnabled(); }, "Synthetic slide did not open" );
-		require( !ui.tbf_->accessibleDescription().contains( QStringLiteral( "unavailable" ) ) &&
-			!ui.pbf_->accessibleDescription().contains( QStringLiteral( "unavailable" ) ),
+		require( ui.tbf_->text().contains( QStringLiteral( " MiB" ) ) && ui.pbf_->text().contains( QStringLiteral( " MiB" ) ),
 			"Open did not deliver cache allocation from the worker" );
 		const auto *minimap = window.findChild<pyra::test::Minimap *>();
 		const auto *usage_widget = window.findChild<pyra::test::CacheUsageWidget *>();
@@ -743,7 +708,7 @@ int main ( int argc, char **argv )
 			wait_for( [&] { return ui.native_->isEnabled() && window.windowTitle().contains( QStringLiteral( "compare.ptf" ) ); },
 				"Native comparison slide did not open" );
 			const auto count = record_pan( window, ui, 1 );
-			require( ui.pbf_->accessibleDescription().contains( QStringLiteral( "disabled" ) ),
+			require( ui.pbf_->text() == QStringLiteral( "PBF: off" ),
 				"Rendered native PBF=0 did not update the cache display" );
 			auto *inspector = window.findChild<QDockWidget *>();
 			require( inspector != nullptr, "Inspector missing" );
@@ -770,8 +735,7 @@ int main ( int argc, char **argv )
 			ui.replay_->trigger();
 			wait_for( [&] { return ui.report_->toPlainText().contains( QStringLiteral( "Backend: OpenSlide" ) ); },
 				"OpenSlide replay report missing" );
-			require( ui.tbf_->accessibleDescription().contains( QStringLiteral( "unavailable (OpenSlide)" ) ) &&
-				ui.pbf_->accessibleDescription().contains( QStringLiteral( "disabled" ) ),
+			require( ui.tbf_->text() == QStringLiteral( "TBF: —" ) && ui.pbf_->text() == QStringLiteral( "PBF: off" ),
 				"OpenSlide replay did not update the cache display" );
 			require( ui.report_->toPlainText().contains( QStringLiteral( "Backend: PyrA native" ) ) &&
 				ui.report_->toPlainText().contains( QStringLiteral( "Recorded: %1" ).arg( count ) ),

@@ -8,7 +8,8 @@
 // slide with R, G and B channels, the client's colour composite must carry each
 // channel's own render in its component (the server never composes).
 //
-// Usage: node pvue_client_test.cjs CLIENT_JS URL SLIDE [SLIDE ...]
+// Usage: node pvue_client_test.cjs CLIENT_JS URL [--icc] SLIDE [SLIDE ...]
+// --icc expects each supplied slide to have a visible ICC conversion.
 // (SLIDE relative to the server's image root.) Prints bytes moved per view.
 
 'use strict';
@@ -40,9 +41,12 @@ async function fetchAll(ids, fetchOne) {
 }
 
 async function main() {
-	const [clientJs, base, ...slides] = process.argv.slice(2);
+	const [clientJs, base, ...args] = process.argv.slice(2);
+	const icc = args[0] === '--icc';
+	const slides = icc ? args.slice(1) : args;
 	const createPvueClient = require(clientJs);
 	const module = await createPvueClient();
+	if (icc && !module._pvue_client_icc_supported?.()) throw new Error('The WebAssembly client has no ICC support');
 	const page = await fetch(base);
 	const html = await page.text();
 	const token = html.match(/name="pyra-session" content="([^"]+)"/)[1];
@@ -74,6 +78,7 @@ async function main() {
 		let tiles = 0, bytes = 0, views = 0, mismatches = 0, rounded = 0, passes = 0, htj2kBytes = 0, rawBytes = 0;
 // Time in the client's own decode and render calls, without transfers.
 		let clientMs = 0;
+		let iccChanged = false;
 // Renders with `render` until no tile is missing; returns the RGBA frame.
 		const complete = async render => {
 			for (let pass = 0; pass < kMaxPasses; ++pass) {
@@ -115,10 +120,16 @@ async function main() {
 		for (const mpp of [fit, fit / 4, Math.max(plane.mpp, fit / 16), plane.mpp]) {
 			const view = viewAt(mpp);
 			const local = await complete(() =>
-				module._pvue_client_render(plane.index, view.x, view.y, view.width, view.height, view.mpp));
-			const params = new URLSearchParams({generation: image.generation, plane: plane.index, ...view});
+				module._pvue_client_render(plane.index, view.x, view.y, view.width, view.height, view.mpp, Number(icc)));
+			const params = new URLSearchParams({generation: image.generation, plane: plane.index, icc: Number(icc), ...view});
 			const response = await api(`/api/render?${params}`);
 			const served = new Uint8Array(await response.arrayBuffer());
+			if (icc && !iccChanged) {
+				params.set('icc', '0');
+				const off = new Uint8Array(await (await api(`/api/render?${params}`)).arrayBuffer());
+				iccChanged = off.length === served.length && off.some((value, i) => value !== served[i]);
+				params.set('icc', '1');
+			}
 			++views;
 			let largest = served.length === local.length ? 0 : 255, differing = 0;
 			for (let i = 0; i < Math.min(served.length, local.length); ++i) {
@@ -148,7 +159,7 @@ async function main() {
 			}
 // Lossy JPEG 2000 / HTJ2K use float wavelets whose rounding differs between the
 // x64 (SIMD) and WebAssembly builds of the codec: one code value at most.
-			if (largest <= kLossyRounding) {
+			if (!icc && largest <= kLossyRounding) {
 				console.log(`${label} - float decoder rounding`);
 				++rounded;
 				continue;
@@ -156,6 +167,7 @@ async function main() {
 			console.log(label);
 			++mismatches;
 		}
+		if (icc && !iccChanged) throw new Error(`${slide}: ICC on and off produced the same views`);
 		const compositeBase = module._pvue_client_composite_planes() >> 2;
 // The composite holding the tested plane, else the slide's first: a slide with
 // colour is always checked, whichever plane is tested.

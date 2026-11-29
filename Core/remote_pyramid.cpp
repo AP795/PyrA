@@ -147,6 +147,11 @@ public:
 		out_.insert( out_.end(), text.begin(), text.end() );
 	}
 
+	void put_bytes ( const std::vector<uint8_t> &bytes ) {
+		put( uint32_t( bytes.size() ) );
+		out_.insert( out_.end(), bytes.begin(), bytes.end() );
+	}
+
 private:
 	std::vector<uint8_t> &out_;
 };
@@ -404,6 +409,60 @@ bool read_synthetic_tile ( const Ppyr &pyramid, const Level &level, int tile_no,
 } // namespace
 
 
+static void write_icc_metadata ( BlobWriter &writer, const Ppyr &pyramid )
+{
+	writer.put( uint32_t( pyramid.icc_profiles.size() ) );
+	for (const auto &profile : pyramid.icc_profiles)
+		writer.put_bytes( profile );
+	for (const auto &level : pyramid.levels) {
+		writer.put( level.icc_profile_id );
+		if (!level.icc_profile_id)
+			continue;
+		writer.put( level.icc_sample_max );
+		if (!level.synthetic)
+			continue;
+		writer.put( uint32_t( level.icc_coverage.size() ) );
+		for (const auto &area : level.icc_coverage)
+			writer.put_rect( area );
+	}
+}
+
+
+static bool read_icc_metadata ( BlobReader &reader, Ppyr &pyramid )
+{
+	const auto profiles = reader.get_count();
+	for (auto i = 0u; i < profiles && reader.ok(); ++i) {
+		const auto length = reader.get<uint32_t>();
+		if (!length || length > kMaxIccProfileBytes)
+			return false;
+		const auto *bytes = reader.take( length );
+		if (!bytes)
+			return false;
+		pyramid.icc_profiles.emplace_back( bytes, bytes + length );
+	}
+	for (auto &level : pyramid.levels) {
+		level.icc_profile_id = reader.get<uint32_t>();
+		if (!reader.ok() || level.icc_profile_id > profiles)
+			return false;
+		if (!level.icc_profile_id)
+			continue;
+		level.icc_sample_max = reader.get<uint32_t>();
+		if (level.icc_sample_max > 65535)
+			return false;
+		if (!level.synthetic)
+			continue;
+		const auto areas = reader.get_count();
+		for (auto i = 0u; i < areas && reader.ok(); ++i) {
+			const auto area = reader.get_rect();
+			if (area.is_empty() || !rct_are_eq( IntersectRect( area, level.bounds ), area ))
+				return false;
+			level.icc_coverage.push_back( area );
+		}
+	}
+	return reader.ok();
+}
+
+
 bool serialize_remote_geometry ( const Ppyr &pyramid, std::vector<uint8_t> *out,
 	std::string *error )
 {
@@ -430,6 +489,7 @@ bool serialize_remote_geometry ( const Ppyr &pyramid, std::vector<uint8_t> *out,
 			return fail( error, "A synthetic level has no raster to offer" );
 		write_level( writer, level );
 	}
+	write_icc_metadata( writer, pyramid );
 	return true;
 }
 
@@ -483,11 +543,13 @@ bool RemoteLoader::OpenRemote ( const uint8_t *data, size_t size, Ppyr &pyramid,
 		byte = reader.get<uint8_t>();
 	if (!reader.ok() || magic != kGeometryMagic)
 		return fail( error, "Not a PyrA geometry blob" );
-	if (reader.get<uint32_t>() != kRemoteGeometryVersion)
+	const auto version = reader.get<uint32_t>();
+	if (version != kRemoteGeometryVersion && version != 1)
 		return fail( error, "Unsupported PyrA geometry version" );
 	pyramid.levels.clear();
 	pyramid.planes.clear();
 	pyramid.properties.clear();
+	pyramid.icc_profiles.clear();
 	pyramid.mrct.tl.x = reader.get<float>(); pyramid.mrct.tl.y = reader.get<float>();
 	pyramid.mrct.br.x = reader.get<float>(); pyramid.mrct.br.y = reader.get<float>();
 	pyramid.source_pixel_metric.x = reader.get<float>();
@@ -505,6 +567,8 @@ bool RemoteLoader::OpenRemote ( const uint8_t *data, size_t size, Ppyr &pyramid,
 		if (!read_level( reader, pyramid.levels.back() ))
 			return fail( error, "Malformed level in PyrA geometry blob" );
 	}
+	if (version == kRemoteGeometryVersion && !read_icc_metadata( reader, pyramid ))
+		return fail( error, "Malformed ICC metadata in PyrA geometry blob" );
 	if (!reader.done() || pyramid.levels.empty())
 		return fail( error, "Malformed PyrA geometry blob" );
 	for (auto &level : pyramid.levels)

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "render_evaluator.h"
+#include "view_nav.h"
 #include "viewer_recording.h"
 
 #include <QString>
@@ -30,6 +31,10 @@ public:
 	void set_view_halo_percent ( int percent );
 	bool slide_report () const { return slide_report_; }
 	void set_slide_report ( bool show ) { slide_report_ = show; }
+	bool apply_icc () const { return apply_icc_; }
+	void set_apply_icc ( bool enabled ) { apply_icc_ = enabled; }
+	double zoom_step () const { return zoom_step_; }
+	void set_zoom_step ( double step );
 // The reader options with the saved cache sizes and type (Settings).
 	pyra_context_options reader_options () const;
 	void set_reader_options ( const pyra_context_options &options );
@@ -42,6 +47,8 @@ private:
 	ViewerRecording recording_;
 	int view_halo_percent_ = kViewHaloDefaultPercent;
 	bool slide_report_ = false;
+	bool apply_icc_ = false;
+	double zoom_step_ = pyra::pvue::kZoomStepDefault;
 	uint64_t tbf_mib_ = 0;
 	uint64_t pbf_mib_ = 0;
 	uint32_t cache_topology_ = PYRA_CACHE_ARENA;

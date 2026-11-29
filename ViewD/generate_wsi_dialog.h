@@ -17,21 +17,27 @@ class QSpinBox;
 
 namespace pyra::test {
 
-// Parameters of a synthetic z-stack (pyra_make_synthetic) and where to write it.
-// Tile size 0 writes an untiled TIFF: one plane, LZW or JPEG.
+// Parameters of a synthetic z-stack (pyra_make_synthetic, or
+// pyra_make_synthetic_dicom in a build with DCMTK) and where to write it, as
+// ViewW's Generate. Tile size 0 writes an untiled TIFF: one plane, LZW or JPEG,
+// and no DICOM.
 class GenerateWsiDialog : public QDialog {
 public:
 	GenerateWsiDialog ( const QString &directory, QWidget *parent = nullptr );
 	QString path () const;
 	pyra_synthetic_options options () const;
 	bool untiled () const;
+// DICOM (.dcm): one instance per pyramid resolution with all focal planes.
+	bool dicom () const;
 
 private:
 	void tile_changed ( int value );
 	void update_layout ();
 	void update_codecs ();
 	void update_quality ();
+	void update_suffix ();
 	int last_tile_ = 0;
+	QComboBox *format_ = nullptr;
 	QLineEdit *path_ = nullptr;
 	QSpinBox *width_ = nullptr;
 	QSpinBox *height_ = nullptr;

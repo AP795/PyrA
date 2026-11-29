@@ -391,6 +391,9 @@ static void ProcessNdpiIfd ( TIFF *tif,
 		level.tile_h = (int)height;
 	}
 	AppendNdpiTiles( { width, height }, strip_offset, strip_bytes, &level );
+	level.icc_profile_id = ReadTiffIccProfile( tif, *pyramid );
+	if (!level.icc_profile_id && !pyramid->levels.empty())
+		level.icc_profile_id = pyramid->levels.front().icc_profile_id;
 	pyramid->levels.push_back( std::move( level ) );
 }
 
@@ -404,7 +407,7 @@ bool NdpiLoader::Open ( Ppyr &pyramid ) {
 // while the current directory is still IFD 0.
 	TIFFSetDirectory( tif, 0 );
 	ReadTiffProperties( tif, pyramid );
-	ReadTiffIccProfile( tif, pyramid );
+	ReadTiffIccProfile( tif, pyramid, true );
 //
 // The two NDPI private tags worth keeping: the source lens the scanner recorded,
 // and the operator/scanner slide reference - which is where a barcode comes from

@@ -45,11 +45,8 @@ bool LoadStandardIFD ( TIFF *tif, Pwhl<pixeltype> &out );
 void ReadTiffProperties ( TIFF *tif, Ppyr &pyramid );
 
 
-// Capture the embedded ICC profile of the CURRENT directory, if any.
-//
-// Recorded, never applied. Colour-managing the pixels would move every
-// OD-derived measure in every script at once; what this buys is the ability to
-// say afterwards whether a run was colour-managed at all.
-void ReadTiffIccProfile ( TIFF *tif, Ppyr &pyramid );
+// Intern the current directory's ICC profile. The base IFD also supplies the
+// profile summary used by metadata readers.
+uint32_t ReadTiffIccProfile ( TIFF *tif, Ppyr &pyramid, bool record = false );
 
 } // namespace priml

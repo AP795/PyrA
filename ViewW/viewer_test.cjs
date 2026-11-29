@@ -10,6 +10,22 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+// What the server's /api/open lists (Pvue's view_entries): the colour
+// composites around the `composites` reference planes first, then every plane.
+function serverViews(planes, composites = []) {
+	const zLabel = plane => plane.z_is_index ? `Z plane ${plane.z + 1}` : `Z ${plane.z} µm`;
+	const entry = (plane, display) => ({key: display ? `display:${plane.index}` : String(plane.index), plane: plane.index,
+		display, channel: display ? 'Colour (R, G, B)' : plane.channel, z: plane.z, z_is_index: Boolean(plane.z_is_index),
+		label: `${display ? 'Colour (R, G, B)' : plane.channel || 'Default'} · ${zLabel(plane)}`, z_label: zLabel(plane)});
+	return [...composites.map(index => entry(planes[index], true)), ...planes.map(plane => entry(plane, false))];
+}
+
+// The /api/open answer for `planes`.
+function openAnswer(planes, composites = []) {
+	return {generation: 9, open_ms: 1, planes, properties: [], views: serverViews(planes, composites),
+		preferred_view: composites.length ? `display:${composites[0]}` : String(planes[0].index)};
+}
+
 // Exercise the shipped script and its event wiring with a minimal DOM. These
 // checks do not replace browser layout, painting, or native range-input checks.
 async function viewer(dicom = true, {globals = {}, client = false, local = true, responses = {}, initial = ''} = {}) {
@@ -29,7 +45,8 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 		});
 		return elements.get(id);
 	}
-	const config = {max_edge: 4096, root: '/images', local, initial_image: initial, tbf_mib: 32, pbf_mib: 32, client, server_pbf_mib: 0, client_tbf_mib: 256, client_pbf_mib: 256, client_cache_max_mib: 768, threads: 4, view_halo: 20, view_halo_max: 50, synthetic: {
+	const config = {max_edge: 4096, root: '/images', local, initial_image: initial, tbf_mib: 32, pbf_mib: 32, client, server_pbf_mib: 0, client_tbf_mib: 256, client_pbf_mib: 256, client_cache_max_mib: 768, cache_max_mib: 1048576, render_delay_ms: 35, colour_channel: 'Colour (R, G, B)', nav: {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3,
+		zoom_in_limit: 64, zoom_out_limit: 64, wheel_max_notches: 10, key_pan: 0.25}, threads: 4, view_halo: 20, view_halo_max: 50, synthetic: {
 		codecs: [{id: 1, name: 'JPEG', lossless: false, lossy: true, dicom, tiled: true, untiled: true},
 			{id: 4, name: 'JPEG XL', lossless: true, lossy: true, dicom: false, tiled: true, untiled: false},
 			{id: 6, name: 'LZW', lossless: true, lossy: false, dicom: false, tiled: false, untiled: true}],
@@ -52,7 +69,7 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 			const path = String(url).split('?')[0];
 			fetches.push(String(url));
 			if (options.body instanceof URLSearchParams) posted.push([path, Object.fromEntries(options.body)]);
-			if (typeof responses[path] === 'function') return responses[path]();
+			if (typeof responses[path] === 'function') return responses[path](String(url), options);
 			return {ok: true, json: async () => path in responses ? responses[path] : config};
 		},
 		setTimeout: callback => timers.push(callback), clearTimeout() {}, URLSearchParams,
@@ -65,15 +82,16 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 	await new Promise(setImmediate);
 	const runtime = vm.runInContext('({state, selectPlane, updateControls, viewRequest, setGenerating, doOpen, refreshCache, ' +
 		'matchingPlane, analyseMessage, analyseTables, updateAnalyseButton, changed, haloRequest, needsRender, pump, ' +
-		'clientOpened, showCache, requestOpen, report})', context);
+		'dispatchView, showCache, requestOpen, report})', context);
 	const planes = [
 		{index: 0, channel: 'G', z: 9, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
 		{index: 1, channel: 'DAPI', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
 		{index: 2, channel: 'G', z: -3, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
 		{index: 3, channel: 'G', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000}
 	];
-	for (const plane of planes) plane.key = String(plane.index);
-	Object.assign(runtime.state, {image: {planes}, views: [...planes], busy: true, generation: 7});
+	const views = serverViews(planes, [3]).map(view => ({...planes[view.plane], ...view, index: view.plane}));
+	Object.assign(runtime.state, {image: {planes, views}, views: views.filter(view => !view.display), busy: true,
+		generation: 7});
 	element('plane').value = '2';
 	runtime.selectPlane();
 	return {...runtime, element, context, timers, fetches, posted};
@@ -129,9 +147,13 @@ test('test_viewer_z_slider_disabled_while_opening', async () => {
 	assert.equal(state.plane.z, -3);
 });
 
+// The slider shows the server's Z label (Pvue's z_label), "Z plane N" for an
+// index-only position.
 test('test_viewer_z_index_is_not_labelled_as_micrometres', async () => {
-	const {state, element, selectPlane} = await viewer();
-	for (const plane of state.image.planes) plane.z_is_index = true;
+	const {state, element, selectPlane, doOpen, context} = await viewer();
+	const planes = state.image.planes.map(plane => ({...plane, z_is_index: true}));
+	context.fetch = async () => ({ok: true, json: async () => openAnswer(planes)});
+	await doOpen({epoch: state.epoch, options: {path: 'stack.zyp'}});
 	element('plane').value = '0';
 	selectPlane();
 	assert.equal(element('z-position').textContent, 'Z plane 10');
@@ -362,7 +384,7 @@ test('test_viewer_side_panel_arrow_keys_resize', async () => {
 test('test_viewer_remembers_opened_image', async () => {
 	const localStorage = storage();
 	const {state, doOpen, context} = await viewer(true, {globals: {localStorage}});
-	context.fetch = async () => ({ok: true, json: async () => ({generation: 9, open_ms: 1, planes: state.image.planes, properties: []})});
+	context.fetch = async () => ({ok: true, json: async () => openAnswer(state.image.planes)});
 	await doOpen({epoch: state.epoch, options: {...rememberedOptions, ...defaultCacheFields}});
 	assert.deepEqual(JSON.parse(localStorage.items['pyra.openedImage']), {root: '/images', options: rememberedOptions});
 });
@@ -407,7 +429,7 @@ test('test_viewer_analyse_reload_preserves_view_and_plane', async () => {
 		{index: 2, channel: 'G', z: 9, mpp: 1, x: 0, y: 0, width: 1000, height: 1000}];
 	assert.equal(matchingPlane(planes, {channel: 'G', z: 2}).index, 1);
 	assert.equal(matchingPlane(planes, {channel: 'R', z: 2}), null);
-	context.fetch = async () => ({ok: true, json: async () => ({generation: 9, open_ms: 1, planes, properties: []})});
+	context.fetch = async () => ({ok: true, json: async () => openAnswer(planes)});
 	await doOpen({epoch: state.epoch, options: {path: 'slide.dcm'}, reload: true});
 	assert.equal(Number(element('plane').value), 1);
 	assert.equal(state.plane.channel, 'G');
@@ -468,7 +490,9 @@ test('test_viewer_pan_past_half_halo_requests_halo_render', async () => {
 	assert.equal(timers.length, 1);
 	fireRender(timers);
 	assert.notEqual(state.pendingRender, sent);
-	assert.deepEqual({...state.pendingRender}, {...haloRequest(viewRequest())});
+	const {viewId, ...request} = state.pendingRender;
+	assert.ok(viewId > sent.viewId);
+	assert.deepEqual(request, {...haloRequest(viewRequest())});
 });
 
 test('test_viewer_stale_server_frame_is_still_shown', async () => {
@@ -520,6 +544,20 @@ test('test_viewer_halo_zero_renders_exact_view', async () => {
 		[view.x, view.y, view.width, view.height]);
 });
 
+// Navigation is Pvue's (Pvue.nav): the zoom step is this browser's setting, and
+// the centre stays on the plane.
+test('test_viewer_zoom_step_setting_and_centre_clamp', async () => {
+	const {state, element} = await viewer(true, {globals: {localStorage: storage({'pyra.zoomStep': '2'})}});
+	Object.assign(state, {x: 500, y: 500, mpp: 4});
+	element('zoom-in').listeners.click();
+	assert.equal(state.mpp, 2);
+	element('zoom-out').listeners.click();
+	assert.equal(state.mpp, 4);
+	Object.assign(state, {x: -300, y: 1400});
+	element('zoom-in').listeners.click();
+	assert.deepEqual([state.x, state.y, state.mpp], [0, 1000, 2]);
+});
+
 test('test_viewer_halo_field_clamped_to_server_limit', async () => {
 	const {state, element} = await viewer();
 	element('halo').value = '80';
@@ -529,28 +567,33 @@ test('test_viewer_halo_field_clamped_to_server_limit', async () => {
 });
 
 test('test_viewer_colour_composite_is_listed_first_and_selected', async () => {
-	const {state, element, clientOpened, viewRequest} = await viewer();
-	state.preferColour = true;
-	clientOpened([{reference: 3, planes: [3, 2, 0]}]);
+	const {state, element, context, doOpen, viewRequest} = await viewer();
+	context.fetch = async () => ({ok: true, json: async () => openAnswer(state.image.planes, [3])});
+	await doOpen({epoch: state.epoch, options: {path: 'a.ptf'}});
 	assert.equal(element('plane').value, 'display:3');
 	assert.equal(element('plane').children[0].textContent, 'Colour (R, G, B) · Z 2 µm');
 	assert.equal(state.plane.display, true);
 	assert.equal(viewRequest().display, true);
 	assert.equal(viewRequest().plane, 3);
+	assert.equal(state.pendingOverview.display, true);
 	assert.equal(element('z-control').hidden, true);
 	element('plane').value = '1';
 	element('plane').listeners.change();
 	assert.equal(viewRequest().display, false);
 });
 
-test('test_viewer_colour_composite_not_forced_after_choice', async () => {
-	const {state, element, clientOpened} = await viewer();
-	state.preferColour = true;
+test('test_viewer_worker_open_does_not_change_the_chosen_plane', async () => {
+	const {state, element, context, doOpen} = await viewer(true, {globals: capable, client: true});
+	context.fetch = async () => ({ok: true, json: async () => openAnswer(state.image.planes, [3])});
+	await doOpen({epoch: state.epoch, options: {path: 'a.ptf'}});
 	element('plane').value = '1';
 	element('plane').listeners.change();
-	clientOpened([{reference: 3, planes: [3, 2, 0]}]);
+	const epoch = state.epoch;
+	vm.runInContext('client.message({type: "opened", generation: state.generation, composites: [{reference: 3}]})',
+		context);
 	assert.equal(element('plane').value, '1');
 	assert.equal(state.plane.channel, 'DAPI');
+	assert.equal(state.epoch, epoch);
 });
 
 // A browser with workers; the client reports its start through the worker.
@@ -827,8 +870,7 @@ const kReportMiB = 1024 * 1024;
 async function reportViewer(items = {'pyra.slideReport': '1'}, extra = {}) {
 	const localStorage = storage(items);
 	const viewer_ = await viewer(true, {globals: {localStorage, ...extra}});
-	viewer_.context.fetch = async () => ({ok: true, json: async () => ({generation: 9, open_ms: 1,
-		planes: viewer_.state.image.planes, properties: []})});
+	viewer_.context.fetch = async () => ({ok: true, json: async () => openAnswer(viewer_.state.image.planes)});
 	await viewer_.doOpen({epoch: viewer_.state.epoch, started: 0, options: {path: 'a.svs', backend: '0', threads: '2'}});
 	return {...viewer_, localStorage};
 }
@@ -844,6 +886,52 @@ test('test_web_slide_report_setting_persists', async () => {
 	assert.equal(localStorage.items['pyra.slideReport'], '1');
 	settings(element);
 	assert.equal(element('settings-report').checked, true);
+});
+
+test('test_web_icc_setting_refreshes_render_and_overview_without_opening', async () => {
+	const localStorage = storage();
+	const {element, state, viewRequest, dispatchView, context} = await viewer(true, {globals: {localStorage}});
+	state.config.icc = true;
+	state.plane.icc_available = true;
+	const epoch = state.epoch;
+	const generation = state.generation;
+	Object.assign(state, {x: 300, y: 400, mpp: 0.5});
+	settings(element);
+	assert.equal(element('settings-icc').checked, false);
+	element('settings-icc').checked = true;
+	await apply(element);
+	assert.equal(localStorage.items['pyra.applyIcc'], '1');
+	assert.equal(state.epoch, epoch + 1);
+	assert.equal(state.generation, generation);
+	assert.equal(state.pendingOverview.icc, true);
+	assert.deepEqual([state.x, state.y, state.mpp], [300, 400, 0.5]);
+	dispatchView(viewRequest());
+	assert.equal(state.pendingRender.icc, true);
+	assert.equal(vm.runInContext(`
+		(() => {
+			const worker = new Pvue.PvueClient({});
+			worker.ready = true;
+			worker.generation = state.generation;
+			return worker.usable({generation: state.generation, plane: 2, icc: true});
+		})()
+	`, context), false);
+	settings(element);
+	assert.equal(element('settings-icc').checked, true);
+	assert.equal(element('settings-icc').disabled, false);
+	state.plane.icc_available = false;
+	settings(element);
+	assert.equal(element('settings-icc').checked, false);
+	assert.equal(element('settings-icc').disabled, true);
+	await apply(element);
+	assert.equal(localStorage.items['pyra.applyIcc'], '1');
+	assert.equal(viewRequest().icc, false);
+	state.plane.icc_available = true;
+	settings(element);
+	assert.equal(element('settings-icc').checked, true);
+	element('settings-icc').checked = false;
+	await apply(element);
+	assert.equal(state.pendingOverview.icc, false);
+	assert.equal(localStorage.items['pyra.applyIcc'], '0');
 });
 
 test('test_web_slide_report_on_open_another', async () => {
@@ -892,4 +980,135 @@ test('test_web_slide_report_reset_keeps_hits', async () => {
 	await apply(element);
 	showCache('server', usage(1, 1));
 	assert.ok(report.text(0).includes('66.6% (4 / 2)'), report.text(0));
+});
+
+// Record / Replay (viewer_replay.js): the requests sent while recording are sent
+// again one after another, each awaited to its complete frame, and the server's
+// report is shown.
+test('test_viewer_record_and_replay_sends_recorded_requests', async () => {
+	const responses = {'/api/recording/check': {fits: true}, '/api/recording/report': {text: 'Replay text'}};
+	const viewer_ = await viewer(true, {responses});
+	const {state, element, context, posted, timers} = viewer_;
+	vm.runInContext(fs.readFileSync(path.join(__dirname, 'viewer_replay.js'), 'utf8'), context);
+	const sent = [];
+	vm.runInContext('client = {usable: () => true, decodes: () => false, send: request => sent.push(request)}',
+		Object.assign(context, {sent}));
+	state.openOptions = {path: 'a.svs'};
+	element('record').listeners.click();
+	assert.equal(sent.length, 1);
+	state.x += 300;
+	viewer_.changed();
+	timers.pop()();
+	assert.equal(sent.length, 2);
+	element('stop').listeners.click();
+	await new Promise(setImmediate);
+	assert.equal(element('replay').disabled, false);
+	sent.length = 0;
+	element('replay').listeners.click();
+	for (let index = 0; index < 2; ++index) {
+		await new Promise(setImmediate);
+		assert.equal(sent.length, index + 1);
+		assert.equal(sent[index].replay, index);
+		vm.runInContext(`viewHooks.shown(${JSON.stringify(sent[index])}, true)`, context);
+	}
+	await new Promise(setImmediate);
+	await new Promise(setImmediate);
+	const report = posted.find(([route]) => route === '/api/recording/report')?.[1];
+	assert.equal(report.recorded, '2');
+	assert.equal(report.failed, '0');
+	assert.equal(report.times.split(',').length, 2);
+	assert.equal(element('report-text').textContent, 'Replay text');
+});
+
+function renderResponse(incomplete = false) {
+	const headers = {'X-Pyra-Width': '1', 'X-Pyra-Height': '1', 'X-Pyra-Render-Ms': '1',
+		'X-Pyra-Incomplete': incomplete ? '1' : '0'};
+	return {ok: true, headers: {get: name => headers[name]}, arrayBuffer: async () => new Uint8Array(4).buffer};
+}
+
+test('test_viewer_http_colour_overview_and_exact_retry_after_incomplete_halo', async () => {
+	const calls = [];
+	const responses = {'/api/render': url => {
+		const params = new URL(url, 'http://localhost').searchParams;
+		calls.push(params);
+		return renderResponse(!params.has('overview') && calls.length === 2);
+	}};
+	const page = await viewer(true, {responses});
+	const {state, element, doOpen, dispatchView, viewRequest, haloRequest, pump} = page;
+	responses['/api/open'] = openAnswer(state.image.planes, [3]);
+	await doOpen({epoch: state.epoch, options: {path: 'colour.ptf'}});
+	assert.equal(state.plane.display, true);
+	const view = viewRequest();
+	dispatchView(haloRequest(view));
+	state.busy = false;
+	await pump();
+	await new Promise(setImmediate);
+	assert.equal(calls.length, 3);
+	assert.equal(calls[0].get('overview'), '1');
+	assert.ok(calls.every(call => call.get('display') === 'true'));
+	assert.ok(Number(calls[1].get('width')) > view.width);
+	assert.equal(Number(calls[2].get('width')), view.width);
+	assert.equal(Number(calls[2].get('height')), view.height);
+	assert.equal(state.frame.complete, true);
+	assert.equal(state.inflight, null);
+	assert.match(element('render-time').textContent, /server/);
+});
+
+test('test_viewer_keeps_recording_across_incompatible_slide_and_replays_on_return', async () => {
+	const checked = [];
+	const responses = {
+		'/api/render': () => renderResponse(),
+		'/api/recording/check': (url, options) => {
+			const generation = new URL(url, 'http://localhost').searchParams.get('generation');
+			checked.push({generation, text: options.body});
+			return {ok: true, json: async () => generation === '8'
+				? {fits: false, mismatch: 'recorded view 1 exceeds the plane bounds'} : {fits: true}};
+		},
+		'/api/recording/report': {text: 'Replayed original recording'}
+	};
+	const localStorage = storage();
+	const {state, element, context, posted, requestOpen, pump} = await viewer(true, {responses, globals: {localStorage}});
+	vm.runInContext(fs.readFileSync(path.join(__dirname, 'viewer_replay.js'), 'utf8'), context);
+	const a = state.image.planes;
+	const b = a.map(plane => ({...plane, width: 20, height: 20}));
+	state.openOptions = {path: 'a.ptf'};
+	element('record').listeners.click();
+	assert.equal(element('stop').disabled, false);
+
+	async function open(file, planes, generation) {
+		responses['/api/open'] = {...openAnswer(planes), generation};
+		element('path').value = file;
+		requestOpen();
+		state.busy = false;
+		await pump();
+		await new Promise(setImmediate);
+	}
+	await open('b.ptf', b, 8);
+	const saved = JSON.parse(localStorage.getItem('pyra.recording'));
+	assert.equal(saved.source, 'a.ptf');
+	assert.equal(saved.requests.length, 1);
+	assert.equal(element('stop').disabled, true);
+	assert.equal(element('replay').disabled, true);
+	assert.equal(element('recording-status').hidden, false);
+	assert.match(element('recording-status').textContent, /bounds/);
+
+	await open('a.ptf', a, 9);
+	assert.equal(element('replay').disabled, false);
+	assert.equal(element('recording-status').hidden, true);
+	assert.deepEqual(checked.map(check => check.generation), ['8', '9']);
+	assert.equal(checked[0].text, checked[1].text);
+
+	element('replay').listeners.click();
+	assert.equal(element('plane').disabled, true);
+	const epoch = state.epoch;
+	element('plane').listeners.change();
+	requestOpen();
+	assert.equal(state.epoch, epoch);
+	assert.equal(state.opening, false);
+	await new Promise(setImmediate);
+	const report = posted.find(([route]) => route === '/api/recording/report')?.[1];
+	assert.equal(report.recorded, '1');
+	assert.equal(report.failed, '0');
+	assert.equal(report.path, 'a.ptf');
+	assert.deepEqual(JSON.parse(localStorage.getItem('pyra.recording')), saved);
 });

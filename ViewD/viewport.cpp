@@ -13,6 +13,13 @@
 #include <cmath>
 
 namespace pyra::test {
+namespace {
+
+// Qt's wheel unit: one notch is this many eighths of a degree.
+constexpr auto kWheelUnitsPerNotch = 120.0;
+
+} // namespace
+
 
 Viewport::Viewport ( QWidget *parent ) : QWidget( parent )
 {
@@ -20,15 +27,29 @@ Viewport::Viewport ( QWidget *parent ) : QWidget( parent )
 	setMinimumSize( fontMetrics().horizontalAdvance( QLatin1Char( 'M' ) ) * 24,
 		fontMetrics().lineSpacing() * 12 );
 	setAccessibleName( tr( "Slide viewport" ) );
+	setMouseTracking( true );
 	setToolTip( tr( "Drag to pan; wheel or +/- to zoom; F to fit; 1 for native size." ) );
+}
+
+
+double Viewport::device_width () const
+{
+	return std::max( 1.0, width() * devicePixelRatioF() );
+}
+
+
+double Viewport::device_height () const
+{
+	return std::max( 1.0, height() * devicePixelRatioF() );
 }
 
 
 void Viewport::set_plane ( const QRectF &bounds, double native_mpp, bool preserve_view )
 {
-	bounds_ = bounds;
-	native_mpp_ = native_mpp;
+	plane_ = { bounds.x(), bounds.y(), bounds.width(), bounds.height(), native_mpp };
+	has_plane_ = !bounds.isEmpty();
 	image_ = {};
+	overview_ = {};
 	if (preserve_view)
 		changed();
 	else
@@ -46,19 +67,32 @@ void Viewport::set_frame ( const QImage &image, const QRectF &rect )
 }
 
 
+void Viewport::set_overview ( const QImage &image )
+{
+	overview_ = image;
+	update();
+}
+
+
 QRectF Viewport::view_rect () const
 {
-	const auto extent = QSizeF( width() * mpp_, height() * mpp_ );
-	return QRectF( center_ - QPointF( extent.width() / 2, extent.height() / 2 ), extent );
+	const auto extent = QSizeF( device_width() * view_.mpp, device_height() * view_.mpp );
+	return QRectF( QPointF( view_.cx, view_.cy ) - QPointF( extent.width() / 2, extent.height() / 2 ), extent );
+}
+
+
+void Viewport::set_view ( const pyra::pvue::NavView &view )
+{
+	view_ = view;
+	changed();
 }
 
 
 void Viewport::changed ()
 {
-	if (bounds_.isEmpty())
+	if (!has_plane_)
 		return;
-	center_.setX( std::clamp( center_.x(), bounds_.left(), bounds_.right() ) );
-	center_.setY( std::clamp( center_.y(), bounds_.top(), bounds_.bottom() ) );
+	view_ = pyra::pvue::nav_clamp( view_, plane_ );
 	update();
 	emit view_changed();
 }
@@ -66,65 +100,84 @@ void Viewport::changed ()
 
 void Viewport::fit ()
 {
-	if (bounds_.isEmpty())
-		return;
-	center_ = bounds_.center();
-	mpp_ = std::max( bounds_.width() / std::max( 1, width() ),
-		bounds_.height() / std::max( 1, height() ) );
-	changed();
+	if (has_plane_)
+		set_view( pyra::pvue::nav_fit( plane_, device_width(), device_height() ) );
 }
 
 
 void Viewport::native_size ()
 {
-	mpp_ = native_mpp_;
-	changed();
+	if (has_plane_)
+		set_view( pyra::pvue::nav_native( view_, plane_ ) );
 }
 
 
 void Viewport::zoom ( double factor, QPointF anchor )
 {
-	if (bounds_.isEmpty())
+	if (!has_plane_)
 		return;
-	const auto offset = anchor - QPointF( width() / 2.0, height() / 2.0 );
-	const auto world = center_ + offset * mpp_;
-	const auto limit = std::max( native_mpp_, std::max( bounds_.width(), bounds_.height() ) );
-	mpp_ = std::clamp( mpp_ * factor, native_mpp_ / 32.0, limit );
-	center_ = world - offset * mpp_;
-	changed();
+	const auto offset = ( anchor - QPointF( width() / 2.0, height() / 2.0 ) ) * devicePixelRatioF();
+	set_view( pyra::pvue::nav_zoom( view_, plane_, device_width(), device_height(), factor, offset.x(), offset.y() ) );
+}
+
+
+void Viewport::zoom_steps ( double steps, QPointF anchor )
+{
+	zoom( pyra::pvue::nav_wheel_factor( zoom_step_, steps ), anchor );
 }
 
 
 void Viewport::pan ( QPointF pixels )
 {
-	center_ -= pixels * mpp_;
-	changed();
+	if (!has_plane_)
+		return;
+	const auto device = pixels * devicePixelRatioF();
+	set_view( pyra::pvue::nav_pan( view_, plane_, device.x(), device.y() ) );
 }
 
 
 void Viewport::center_on ( QPointF metric )
 {
-	center_ = metric;
-	changed();
+	set_view( { metric.x(), metric.y(), view_.mpp } );
 }
 
 
+// The overview under the frame: the view area no frame covers yet - after a
+// jump, a pan's new edge, a zoom out - shows the coarse image, as ViewW's page
+// does. Only the overview's part inside the view is drawn.
 void Viewport::paintEvent ( QPaintEvent * )
 {
 	auto painter = QPainter( this );
 	painter.fillRect( rect(), palette().dark() );
-	if (image_.isNull()) {
+	if (image_.isNull() && overview_.isNull()) {
 		painter.setPen( palette().brightText().color() );
 		painter.drawText( rect(), Qt::AlignCenter, tr( "Open a slide to begin" ) );
 		return;
 	}
 	const auto world = view_rect();
-	const auto target = QRectF( ( image_rect_.topLeft() - world.topLeft() ) / mpp_,
-		QSizeF( image_rect_.width() / mpp_, image_rect_.height() / mpp_ ) );
-	painter.setRenderHint( QPainter::SmoothPixmapTransform );
-	painter.drawImage( target, image_ );
+	const auto scale = 1.0 / ( view_.mpp * devicePixelRatioF() );
+	const auto target = [&world, scale] ( const QRectF &metric ) {
+		return QRectF( ( metric.topLeft() - world.topLeft() ) * scale, metric.size() * scale );
+	};
+	if (!overview_.isNull()) {
+		const auto bounds = QRectF( plane_.x, plane_.y, plane_.width, plane_.height );
+		const auto shown = bounds.intersected( world );
+		if (!shown.isEmpty()) {
+			const auto sx = overview_.width() / bounds.width();
+			const auto sy = overview_.height() / bounds.height();
+			const auto source = QRectF( ( shown.x() - bounds.x() ) * sx, ( shown.y() - bounds.y() ) * sy,
+				shown.width() * sx, shown.height() * sy );
+			painter.setRenderHint( QPainter::SmoothPixmapTransform, true );
+			painter.drawImage( target( shown ), overview_, source );
+		}
+	}
+	if (!image_.isNull()) {
+// Smooth when zoomed out; past 1:1 the source pixels show as they are, as on the page.
+		painter.setRenderHint( QPainter::SmoothPixmapTransform, view_.mpp > plane_.native_mpp );
+		painter.drawImage( target( image_rect_ ), image_ );
+	}
 	painter.end();
-	if (frame_pending_) {
+	if (frame_pending_ && !image_.isNull()) {
 		frame_pending_ = false;
 		emit frame_shown();
 	}
@@ -150,6 +203,8 @@ void Viewport::mousePressEvent ( QMouseEvent *event )
 
 void Viewport::mouseMoveEvent ( QMouseEvent *event )
 {
+	if (has_plane_)
+		emit pointer_moved( view_rect().topLeft() + event->position() * devicePixelRatioF() * view_.mpp );
 	if (dragging_) {
 		pan( event->position() - last_mouse_ );
 		last_mouse_ = event->position();
@@ -169,22 +224,24 @@ void Viewport::mouseReleaseEvent ( QMouseEvent *event )
 
 void Viewport::wheelEvent ( QWheelEvent *event )
 {
-	zoom( std::pow( 1.2, -event->angleDelta().y() / 120.0 ), event->position() );
+	zoom_steps( -event->angleDelta().y() / kWheelUnitsPerNotch, event->position() );
 	event->accept();
 }
 
 
 void Viewport::keyPressEvent ( QKeyEvent *event )
 {
+	const auto step_x = width() * pyra::pvue::kKeyPanFraction;
+	const auto step_y = height() * pyra::pvue::kKeyPanFraction;
 	switch (event->key()) {
 	case Qt::Key_F: fit(); break;
 	case Qt::Key_1: native_size(); break;
-	case Qt::Key_Plus: case Qt::Key_Equal: zoom( 1.0 / 1.2, rect().center() ); break;
-	case Qt::Key_Minus: zoom( 1.2, rect().center() ); break;
-	case Qt::Key_Left: pan( { width() / 4.0, 0 } ); break;
-	case Qt::Key_Right: pan( { -width() / 4.0, 0 } ); break;
-	case Qt::Key_Up: pan( { 0, height() / 4.0 } ); break;
-	case Qt::Key_Down: pan( { 0, -height() / 4.0 } ); break;
+	case Qt::Key_Plus: case Qt::Key_Equal: zoom_steps( -1, rect().center() ); break;
+	case Qt::Key_Minus: zoom_steps( 1, rect().center() ); break;
+	case Qt::Key_Left: pan( { step_x, 0 } ); break;
+	case Qt::Key_Right: pan( { -step_x, 0 } ); break;
+	case Qt::Key_Up: pan( { 0, step_y } ); break;
+	case Qt::Key_Down: pan( { 0, -step_y } ); break;
 	default: QWidget::keyPressEvent( event ); return;
 	}
 	event->accept();

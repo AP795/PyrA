@@ -22,6 +22,8 @@ constexpr auto kLastImage = "last-image";
 constexpr auto kRecording = "recording";
 constexpr auto kViewHalo = "view-halo";
 constexpr auto kSlideReport = "slide-report";
+constexpr auto kApplyIcc = "apply-icc";
+constexpr auto kZoomStep = "zoom-step";
 constexpr auto kTbfMib = "tbf-mib";
 constexpr auto kPbfMib = "pbf-mib";
 constexpr auto kCacheType = "cache-type";
@@ -98,6 +100,8 @@ QStringList ViewerSettings::load ()
 	recording_ = {};
 	view_halo_percent_ = kViewHaloDefaultPercent;
 	slide_report_ = false;
+	apply_icc_ = false;
+	zoom_step_ = pyra::pvue::kZoomStepDefault;
 	default_cache( &tbf_mib_, &pbf_mib_, &cache_topology_ );
 	if (!QDir().mkpath( directory_ ))
 		errors.append( QStringLiteral( "Unable to create settings directory: %1" ).arg( directory_ ) );
@@ -132,6 +136,17 @@ QStringList ViewerSettings::load ()
 						QLatin1String( kViewHalo ) ).arg( kViewHaloMaxPercent ).arg( kViewHaloDefaultPercent ) );
 			}
 			slide_report_ = status.value( QLatin1String( kSlideReport ), false ).toBool();
+			apply_icc_ = status.value( QLatin1String( kApplyIcc ), false ).toBool();
+			if (status.contains( QLatin1String( kZoomStep ) )) {
+				auto valid = false;
+				const auto step = status.value( QLatin1String( kZoomStep ) ).toDouble( &valid );
+				if (valid && step >= pyra::pvue::kZoomStepMin && step <= pyra::pvue::kZoomStepMax)
+					zoom_step_ = step;
+				else
+					errors.append( QStringLiteral( "%1: %2 must be %3..%4; using %5" ).arg( status_path(),
+						QLatin1String( kZoomStep ) ).arg( pyra::pvue::kZoomStepMin ).arg( pyra::pvue::kZoomStepMax )
+						.arg( pyra::pvue::kZoomStepDefault ) );
+			}
 			const auto read_mib = [&] ( const char *key, int minimum, uint64_t *value ) {
 				if (!status.contains( QLatin1String( key ) ))
 					return;
@@ -186,6 +201,12 @@ void ViewerSettings::set_view_halo_percent ( int percent )
 }
 
 
+void ViewerSettings::set_zoom_step ( double step )
+{
+	zoom_step_ = pyra::pvue::nav_zoom_step( step );
+}
+
+
 pyra_context_options ViewerSettings::reader_options () const
 {
 	auto options = pyra::test::reader_options();
@@ -227,6 +248,8 @@ bool ViewerSettings::save_status ( QString *error ) const
 	status.setValue( QLatin1String( kLastImage ), last_image_ );
 	status.setValue( QLatin1String( kViewHalo ), view_halo_percent_ );
 	status.setValue( QLatin1String( kSlideReport ), slide_report_ );
+	status.setValue( QLatin1String( kApplyIcc ), apply_icc_ );
+	status.setValue( QLatin1String( kZoomStep ), zoom_step_ );
 	status.setValue( QLatin1String( kTbfMib ), qulonglong( tbf_mib_ ) );
 	status.setValue( QLatin1String( kPbfMib ), qulonglong( pbf_mib_ ) );
 	status.setValue( QLatin1String( kCacheType ), QLatin1String(

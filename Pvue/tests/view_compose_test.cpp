@@ -21,6 +21,14 @@
 
 bool run_render_display_tests ( const std::filesystem::path &output );
 bool run_slide_report_tests ();
+bool run_view_frame_tests ();
+bool run_cache_text_tests ();
+bool run_view_entries_tests ();
+bool run_view_nav_tests ();
+bool run_recording_tests ();
+#if defined(PYRA_PVUE_WITH_ICC)
+bool run_display_icc_tests ( const std::filesystem::path &output );
+#endif
 
 namespace {
 
@@ -223,6 +231,15 @@ int main ( int argc, char **argv )
 		test_compose_display_equals_compose_rgb_from_channels );
 	passed &= run_case( "test_display_rgba_equals_narrow_to_8bit", test_display_rgba_equals_narrow_to_8bit );
 	passed &= run_slide_report_tests();
-	passed &= run_render_display_tests( std::filesystem::path( std::u8string( reinterpret_cast<const char8_t *>( argv[1] ) ) ) );
+	passed &= run_view_frame_tests();
+	passed &= run_cache_text_tests();
+	passed &= run_view_entries_tests();
+	passed &= run_view_nav_tests();
+	passed &= run_recording_tests();
+	const auto output = std::filesystem::path( std::u8string( reinterpret_cast<const char8_t *>( argv[1] ) ) );
+	passed &= run_render_display_tests( output );
+#if defined(PYRA_PVUE_WITH_ICC)
+	passed &= run_display_icc_tests( output );
+#endif
 	return passed ? 0 : 1;
 }

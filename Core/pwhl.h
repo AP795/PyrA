@@ -380,26 +380,31 @@ const auto *pwhl_row ( const Pwhl<P> &img, int y ) { return img.rowp(y); }
 // coordinate `src_origin`; the coarse pixels of `dst_rect` (coarse coordinates)
 // whose sample lands in `src` are written to `dst`, which starts at coarse
 // coordinate `dst_origin`. Returns whether any pixel was written.
+inline Rtlbr<int> decimated_bounds ( const Rtlbr<int> &source, int factor )
+{
+	const auto first = [factor] ( int base ) {
+		return base / factor + ( base % factor > 0 ? 1 : 0 );
+	};
+	return { { first( source.tl.x ), first( source.tl.y ) },
+		{ first( source.br.x ), first( source.br.y ) } };
+}
+
+
 template <typename Src, typename P>
 bool decimate_into ( const Src &src, const Pxy<int> &src_origin, int factor,
 	const Rtlbr<int> &dst_rect, Pwhl<P> &dst, const Pxy<int> &dst_origin )
 {
 	if (factor <= 0 || src.w <= 0 || src.h <= 0)
 		return false;
-	auto first = [factor] ( int base ) {
-		return base >= 0 ? ( base + factor - 1 ) / factor : -( -base / factor );
-	};
-	const auto dx0 = std::max( dst_rect.tl.x, first( src_origin.x ) );
-	const auto dy0 = std::max( dst_rect.tl.y, first( src_origin.y ) );
-	const auto dx1 = std::min( dst_rect.br.x, first( src_origin.x + src.w ) );
-	const auto dy1 = std::min( dst_rect.br.y, first( src_origin.y + src.h ) );
+	const auto source = Rtlbr<int>{ src_origin, { src_origin.x + src.w, src_origin.y + src.h } };
+	const auto rect = IntersectRect( dst_rect, decimated_bounds( source, factor ) );
 	auto written = false;
-	for (auto dy = dy0; dy < dy1; ++dy) {
+	for (auto dy = rect.tl.y; dy < rect.br.y; ++dy) {
 		const auto *src_row = src.rowp( dy * factor - src_origin.y );
 		auto *dst_row = dst.rowp( dy - dst_origin.y );
-		for (auto dx = dx0; dx < dx1; ++dx)
+		for (auto dx = rect.tl.x; dx < rect.br.x; ++dx)
 			dst_row[dx - dst_origin.x] = src_row[dx * factor - src_origin.x];
-		written = written || dx1 > dx0;
+		written = written || rect.br.x > rect.tl.x;
 	}
 	return written;
 }

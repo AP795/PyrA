@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 * { box-sizing: border-box; }
 /* One column as wide as the window: a header wider than it (its buttons and the
    changing connection label) must not widen the view below it while panning. */
-body { margin: 0; display: grid; grid-template-rows: 64px minmax(0,1fr) 32px; grid-template-columns: minmax(0,1fr); height: 100dvh; overflow: hidden; }
+body { margin: 0; display: grid; grid-template-rows: 64px minmax(0,1fr) minmax(32px,auto); grid-template-columns: minmax(0,1fr); height: 100dvh; overflow: hidden; }
 button, input, select { font: inherit; }
 button { border: 1px solid #3a4651; border-radius: 6px; background: #263039; color: #edf3f7; padding: 8px 12px; cursor: pointer; }
 button:hover:enabled { background: #35434e; border-color: #6a8190; }
@@ -62,7 +62,9 @@ dt { color: var(--muted); } dd { margin: 0; font-family: ui-monospace, monospace
 .property-name { font-size: 10px; color: var(--muted); margin-bottom: 4px; }
 .property-value { font-size: 12px; line-height: 1.5; }
 footer { display: flex; justify-content: space-between; align-items: center; padding: 0 16px; border-top: 1px solid var(--line); color: #a5b5c0; background: #1b232b; font-size: 11px; gap: 12px; }
-#status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+footer > div { min-width: 0; }
+#status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#recording-status { color: #ffb7a6; overflow-wrap: anywhere; padding-bottom: 4px; }
 #position { font-family: ui-monospace, monospace; white-space: nowrap; }
 dialog { color: #dce3e9; background: #1b232b; border: 1px solid #4c5e6c; border-radius: 12px; width: min(660px, 94vw); padding: 26px; max-height: 95dvh; overflow: auto; box-shadow: 0 24px 100px #0008; }
 dialog::backdrop { background: #070d15b8; backdrop-filter: blur(4px); }
@@ -88,6 +90,8 @@ dialog::backdrop { background: #070d15b8; backdrop-filter: blur(4px); }
 .error { min-height: 18px; font-size: 12px; color: #ffb7a6; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
 label.settings-report { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; }
+label.settings-report[hidden] { display: none; }
+#settings-icc-label:has(input:disabled) { color: var(--muted); }
 label.settings-report input { width: auto; margin: 0; }
 #report-dialog { width: min(780px, 94vw); }
 .report-text { font: 13px/1.45 ui-monospace, Consolas, monospace; background: #11171c; border: 1px solid #33424e; border-radius: 8px; padding: 12px 14px; overflow-x: auto; white-space: pre; margin: 14px 0 18px; }

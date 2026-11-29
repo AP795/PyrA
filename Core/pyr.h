@@ -266,6 +266,11 @@ struct Level {
 // data in a 16-bit container, 0 when the file did not say. It sizes a display
 // lookup table, and a 12-bit plane read as a 16-bit one is uniformly black.
 	int max_pixel_value = 0;
+// Zero means no applicable profile. Other values index Ppyr::icc_profiles
+// starting at one. A synthetic level also records its acquired rectangles.
+	uint32_t icc_profile_id = 0;
+	uint32_t icc_sample_max = 0;
+	std::vector<Rtlbr<int>> icc_coverage;
 // Which plane this level belongs to. Levels sharing a plane form a resolution
 // ladder - see Ppyr::planes.
 	PlaneSel plane;
@@ -455,6 +460,7 @@ inline void select_tiles_for_rect ( const Level &level,
 }
 
 struct Ppyr;
+class RenderCoverage;
 
 template <typename pixeltype> struct Render {
 	Ppyr *pyr = nullptr;
@@ -468,6 +474,7 @@ template <typename pixeltype> struct Render {
 	Rtlbr<float> mrct = {{0, 0}, {0, 0}};	// covered rectangle in metric units
 	std::vector<int> tiles;
 	Pwhl<pixeltype> image;
+	RenderCoverage *coverage = nullptr;
 
 	void bind ( Ppyr *parent ) {
 		if (pyr != parent) {
@@ -749,9 +756,10 @@ struct Ppyr {
 	std::unordered_map<std::string, Pwhl<Rgb>> aux_images;
 	std::vector<std::string> aux_order;		// stable iteration order
 //
-// The raw ICC profile, when the file carries one. Recorded, never applied - see
-// icc_summary() and the note there.
+// The representative raw profile for metadata reporting and existing writers.
 	std::vector<uint8_t> icc_profile;
+// Profiles tied to decoded level samples, deduplicated across the pyramid.
+	std::vector<std::vector<uint8_t>> icc_profiles;
 //
 // Normalised and raw metadata, in the order the loader produced it.
 	std::vector<Property> properties;
@@ -1124,6 +1132,24 @@ inline const std::string *find_property ( const Ppyr &pyramid,
 // NOT applied: OD is only meaningful on linear transmittance, so linearising
 // would shift every OD-derived measure in every script at once. That is a
 // separate, explicit decision with its own retuning pass.
+inline constexpr size_t kMaxIccProfileBytes = 16 * 1024 * 1024;
+
+
+inline uint32_t intern_icc_profile ( Ppyr &pyramid, const uint8_t *bytes, size_t size )
+{
+	if (!bytes || size == 0 || size > kMaxIccProfileBytes)
+		return 0;
+	auto &profiles = pyramid.icc_profiles;
+	const auto found = std::find_if( profiles.begin(), profiles.end(), [bytes, size] ( const auto &profile ) {
+		return profile.size() == size && std::equal( profile.begin(), profile.end(), bytes );
+	} );
+	if (found != profiles.end())
+		return uint32_t( found - profiles.begin() + 1 );
+	profiles.emplace_back( bytes, bytes + size );
+	return uint32_t( profiles.size() );
+}
+
+
 inline void record_icc_properties ( Ppyr &pyramid )
 {
 	if (pyramid.icc_profile.empty())

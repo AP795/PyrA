@@ -5,6 +5,8 @@
 #pragma once
 
 #include "viewer_recording.h"
+#include "pvue_view.h"
+#include "recording.h"
 #include "view_compose.h"
 
 #include <QImage>
@@ -20,16 +22,12 @@
 
 namespace pyra::test {
 
-inline constexpr auto kMaxRenderEdge = 4096;
-inline constexpr auto kOverviewEdge = 256;
-// Halo band rendered around the visible view on every side, as a percentage of
-// the view's raster width, so slow panning moves over pixels already rendered.
-// 0 renders the exact view. The toolbar sets it within 0..kViewHaloMaxPercent.
-inline constexpr auto kViewHaloDefaultPercent = 20;
-inline constexpr auto kViewHaloMaxPercent = 50;
-// The plane-list name of a colour composite (PlaneSelection::display), as ViewW
-// shows it.
-inline constexpr auto kColourChannel = "Colour (R, G, B)";
+// Pvue's view limits (pvue_view.h), as the ints Qt geometry takes.
+inline constexpr auto kMaxRenderEdge = int( pyra::pvue::kMaxRenderEdge );
+inline constexpr auto kOverviewEdge = int( pyra::pvue::kOverviewEdge );
+using pyra::pvue::kColourChannel;
+using pyra::pvue::kViewHaloDefaultPercent;
+using pyra::pvue::kViewHaloMaxPercent;
 
 struct CacheUsage {
 	pyra_context_options options = reader_options();
@@ -38,13 +36,12 @@ struct CacheUsage {
 	bool image_open = false;
 };
 
-// GUI-owned prepared images are bounded by kMaxRenderEdge on both axes.
-// halo_percent is clamped to 0..kViewHaloMaxPercent.
+// Pvue's frame rules (view_frame.h) on the viewer's requests, which also name
+// their plane. GUI-owned prepared images are bounded by kMaxRenderEdge on both
+// axes; halo_percent is clamped to 0..kViewHaloMaxPercent.
 RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent );
 bool view_request_is_covered ( const RenderRequest &prepared, const RenderRequest &view );
-// True once the view has used up half of the prepared image's actual halo on
-// any side, so the next image arrives before the halo's edge comes into view.
-// Without a halo this is plain coverage.
+// True unless the prepared image still serves the view (pyra::pvue::view_served).
 bool view_request_needs_refresh ( const RenderRequest &prepared, const RenderRequest &view );
 
 struct OpenInfo {
@@ -69,18 +66,9 @@ struct RenderResult {
 	bool incomplete = false;
 };
 
-struct TimingStats {
-	std::size_t count = 0;
-	double total_ms = 0.0;
-	double mean_ms = 0.0;
-	double min_ms = 0.0;
-	double max_ms = 0.0;
-	double median_ms = 0.0;
-	double p95_ms = 0.0;
-	double renders_per_second = 0.0;
-};
-
-TimingStats summarize_timings ( std::vector<double> milliseconds );
+// Pvue's timing summary (recording.h), which ViewW's replay report uses too.
+using pyra::pvue::TimingStats;
+using pyra::pvue::summarize_timings;
 QString reader_settings_text ( const pyra_context_options &options );
 QString cache_report_text ( const pyra_context_options &options, const pyra_context_stats &stats );
 
@@ -120,6 +108,7 @@ public:
 	OpenInfo open ( const QString &path, const pyra_context_options &options );
 	RenderResult render ( const RenderRequest &request, bool display = true );
 	RenderResult overview ( const PlaneSelection &plane );
+	void set_apply_icc ( bool enabled ) { apply_icc_ = enabled; }
 	void record ();
 	std::size_t stop ();
 	ReplayReport replay ();
@@ -148,6 +137,7 @@ private:
 	std::vector<PlaneInfo> planes_;
 	std::vector<pyra::pvue::PlaneDesc> descs_;	// the planes as Pvue's display rule sees them
 	bool gallery_ = false;
+	bool apply_icc_ = false;
 	pyra::pvue::Frame frame_;					// render scratch, reused on the worker thread
 	std::vector<RenderRequest> recorded_;
 	std::vector<PlaneInfo> recorded_planes_;	// the planes at Record time

@@ -4,6 +4,8 @@
 
 #include "generate_wsi_dialog.h"
 
+#include "synthetic_codecs.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -29,24 +31,10 @@ namespace {
 const auto kDefaultFileName = QStringLiteral( "synthetic_cells.ptf" );
 const auto kPtfSuffix = QStringLiteral( "ptf" );
 const auto kTiffSuffix = QStringLiteral( "tif" );
+const auto kDicomSuffix = QStringLiteral( "dcm" );
 constexpr auto kUntiledTile = 0;
 // Fractions are edited as percentages.
 constexpr double kPercent = 100.0;
-
-struct CodecChoice {
-	pyra_codec value;
-	const char *label;
-};
-
-constexpr CodecChoice kCodecs[] = {
-	{ PYRA_CODEC_JPEG, "JPEG" },
-	{ PYRA_CODEC_JPEG2000, "JPEG 2000" },
-	{ PYRA_CODEC_HTJ2K, "HTJ2K" },
-	{ PYRA_CODEC_JPEGXL, "JPEG XL" },
-	{ PYRA_CODEC_JPEGXR, "JPEG XR" },
-	{ PYRA_CODEC_LZW, "LZW" },
-};
-
 
 QSpinBox *make_spin ( QWidget *parent, const QString &name, int minimum, int maximum, int value )
 {
@@ -158,6 +146,14 @@ GenerateWsiDialog::GenerateWsiDialog ( const QString &directory, QWidget *parent
 	lymphocytes_->setToolTip( tr( "Share of the stromal nuclei that are lymphocytes; the rest are fibroblasts" ) );
 	tissue_form->addRow( tr( "L&ymphocytes in stroma:" ), lymphocytes_ );
 
+	format_ = new QComboBox( this );
+	format_->setObjectName( QStringLiteral( "synthFormat" ) );
+	format_->addItem( tr( "PTF" ), false );
+	if (pyra::pvue::synthetic_dicom_available())
+		format_->addItem( tr( "DICOM (.dcm)" ), true );
+	format_->setToolTip( tr( "DICOM writes one instance per pyramid resolution with all focal planes; open the .dcm "
+		"and keep the _<name>_ folder beside it." ) );
+	slide_form->addRow( tr( "&Format:" ), format_ );
 	codec_ = new QComboBox( this );
 	codec_->setObjectName( QStringLiteral( "synthCodec" ) );
 	slide_form->addRow( tr( "&Compression:" ), codec_ );
@@ -181,13 +177,15 @@ GenerateWsiDialog::GenerateWsiDialog ( const QString &directory, QWidget *parent
 	};
 	connect( path_, &QLineEdit::textChanged, this, enable_ok );
 	connect( codec_, &QComboBox::currentIndexChanged, this, [this] { update_quality(); } );
+	connect( format_, &QComboBox::currentIndexChanged, this, [this] { update_layout(); } );
 	connect( tile_, &QSpinBox::valueChanged, this, [this] ( int value ) { tile_changed( value ); } );
 	connect( lossless_, &QCheckBox::toggled, this, [this] { update_quality(); } );
 	connect( buttons, &QDialogButtonBox::accepted, this, &QDialog::accept );
 	connect( buttons, &QDialogButtonBox::rejected, this, &QDialog::reject );
 	connect( browse, &QPushButton::clicked, this, [this] {
 		const auto selected = QFileDialog::getSaveFileName( this, tr( "Save synthetic WSI" ),
-			path_->text(), untiled() ? tr( "TIFF images (*.tif *.tiff)" ) : tr( "PTF slides (*.ptf)" ) );
+			path_->text(), untiled() ? tr( "TIFF images (*.tif *.tiff)" )
+				: dicom() ? tr( "DICOM slides (*.dcm)" ) : tr( "PTF slides (*.ptf)" ) );
 		if (!selected.isEmpty())
 			path_->setText( selected );
 	} );
@@ -207,6 +205,12 @@ QString GenerateWsiDialog::path () const
 bool GenerateWsiDialog::untiled () const
 {
 	return tile_->value() == kUntiledTile;
+}
+
+
+bool GenerateWsiDialog::dicom () const
+{
+	return format_->currentData().toBool();
 }
 
 
@@ -250,23 +254,37 @@ void GenerateWsiDialog::tile_changed ( int value )
 }
 
 
-// An untiled image is one plane, smaller, compressed differently and a .tif.
+// An untiled image is one plane, smaller, compressed differently, a .tif and
+// never DICOM.
 void GenerateWsiDialog::update_layout ()
 {
 	const auto flat = untiled();
-	if (flat)
+	if (flat) {
 		z_levels_->setValue( 1 );
+		const auto blocker = QSignalBlocker( format_ );
+		format_->setCurrentIndex( 0 );
+	}
+	format_->setEnabled( !flat && format_->count() > 1 );
 	z_levels_->setEnabled( !flat );
 	const auto edge_max = int( flat ? PYRA_SYNTHETIC_UNTILED_EDGE_MAX : PYRA_SYNTHETIC_EDGE_MAX );
 	width_->setMaximum( edge_max );
 	height_->setMaximum( edge_max );
 	update_codecs();
+	update_suffix();
+}
+
+
+// The output file's extension follows the format: .dcm, .ptf, or .tif for an
+// untiled image (.tiff is kept); another extension is left as typed.
+void GenerateWsiDialog::update_suffix ()
+{
 	const auto text = path_->text().trimmed();
 	const auto dot = text.lastIndexOf( u'.' );
 	const auto suffix = dot < 0 ? QString{} : text.mid( dot + 1 ).toLower();
-	const auto wanted = flat ? kTiffSuffix : kPtfSuffix;
-	const auto known = suffix == kPtfSuffix || suffix == kTiffSuffix || suffix == QStringLiteral( "tiff" );
-	if (known && suffix != wanted && !( flat && suffix == QStringLiteral( "tiff" ) ))
+	const auto wanted = untiled() ? kTiffSuffix : dicom() ? kDicomSuffix : kPtfSuffix;
+	const auto known = suffix == kPtfSuffix || suffix == kTiffSuffix || suffix == kDicomSuffix ||
+		suffix == QStringLiteral( "tiff" );
+	if (known && suffix != wanted && !( untiled() && suffix == QStringLiteral( "tiff" ) ))
 		path_->setText( text.left( dot + 1 ) + wanted );
 }
 
@@ -279,10 +297,8 @@ void GenerateWsiDialog::update_codecs ()
 	{
 		const auto blocker = QSignalBlocker( codec_ );
 		codec_->clear();
-		for (const auto &codec : kCodecs) {
-			if (pyra_synthetic_can_encode( codec.value, uint32_t( tile_->value() ) ))
-				codec_->addItem( QString::fromUtf8( codec.label ), uint32_t( codec.value ) );
-		}
+		for (const auto &codec : pyra::pvue::synthetic_codecs( uint32_t( tile_->value() ), dicom() ))
+			codec_->addItem( QString::fromUtf8( codec.name ), uint32_t( codec.codec ) );
 		const auto keep = current.isValid() ? codec_->findData( current ) : -1;
 		codec_->setCurrentIndex( std::max( 0, keep >= 0 ? keep : codec_->findData( PYRA_CODEC_JPEG ) ) );
 	}
@@ -294,13 +310,13 @@ void GenerateWsiDialog::update_codecs ()
 // lossless only.
 void GenerateWsiDialog::update_quality ()
 {
-	const auto codec = codec_->currentData().toUInt();
-	const auto lzw = codec == PYRA_CODEC_LZW;
-	const auto can_lossless = codec != PYRA_CODEC_JPEG && !lzw;
-	if (lzw)
+	const auto &codec = pyra::pvue::synthetic_codec( codec_->currentData().toUInt() );
+	const auto lossless_only = !codec.lossy;
+	const auto can_lossless = codec.lossless && codec.lossy;
+	if (lossless_only)
 		lossless_->setChecked( true );
 	lossless_->setEnabled( can_lossless );
-	quality_->setEnabled( !lzw && !( can_lossless && lossless_->isChecked() ) );
+	quality_->setEnabled( !lossless_only && !( can_lossless && lossless_->isChecked() ) );
 }
 
 } // namespace pyra::test

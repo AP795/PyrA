@@ -209,7 +209,7 @@ public:
 		const Rtlbr<float> &subrect,
 		const Dim2D<int> *target_size = nullptr,
 		const PlaneSel &sel = {},
-		Pwhl<pixeltype> *destination = nullptr );
+		Pwhl<pixeltype> *destination = nullptr, RenderCoverage *coverage = nullptr );
 
 // Owned source-grid pixels with one interpolation neighbor on each side,
 // clipped to source bounds. Coverage reports the actual grid after level

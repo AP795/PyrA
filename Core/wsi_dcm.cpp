@@ -129,32 +129,13 @@ static void RecordDcmProperties ( DcmItem *ds, Ppyr &pyramid )
 }
 
 
-// The ICC profile, which for a WSI object lives in the optical path rather than
-// at the top level - one per optical path, and we take the first.
-//
-// Recorded, never applied; see record_icc_properties.
-static void ReadDcmIccProfile ( DcmItem *ds, Ppyr &pyramid )
+static uint32_t InternDcmIccProfile ( DcmItem &optical, Ppyr &pyramid )
 {
-	if (!ds || !pyramid.icc_profile.empty())
-		return;
-
-	DcmItem *optical = nullptr;
-	if (!ds->findAndGetSequenceItem( DCM_OpticalPathSequence, optical, 0 ).good() ||
-		!optical)
-	{
-		return;
-	}
-
 	const Uint8 *data = nullptr;
 	unsigned long count = 0;
-	if (!optical->findAndGetUint8Array( DCM_ICCProfile, data, &count ).good() ||
-		!data || count == 0)
-	{
-		return;
-	}
-
-	pyramid.icc_profile.assign( data, data + count );
-	record_icc_properties( pyramid );
+	if (!optical.findAndGetUint8Array( DCM_ICCProfile, data, &count ).good())
+		return 0;
+	return intern_icc_profile( pyramid, data, count );
 }
 
 
@@ -517,7 +498,6 @@ static bool HandleDcmAuxiliaryImageLocal ( DcmDataset *dataset,
 // keeps the first non-empty value, and every instance of one series carries the
 // same equipment and container attributes.
 	RecordDcmProperties( dataset, *pyramid );
-	ReadDcmIccProfile( dataset, *pyramid );
 
 	if (pyramid->barcode.empty()) {
 		auto barcode = ReadBarcodeTags( dataset );
@@ -639,7 +619,6 @@ static std::vector<DcmPendingLevel> CollectDcmLevels (
 		if (!pyramid_uid.empty() && DcmText( ds, DCM_PyramidUID ) != pyramid_uid)
 			continue;
 		RecordDcmProperties( ds, *pyramid );
-		ReadDcmIccProfile( ds, *pyramid );
 		if (pyramid->barcode.empty()) {
 			pyramid->barcode = ReadBarcodeTags( ds );
 			pyramid->barcode_from_metadata = !pyramid->barcode.empty();
@@ -690,27 +669,37 @@ static std::vector<DcmPendingLevel> CollectDcmLevels (
 		const auto metric = ReadPixelMetric( ds, (int)total_w, (int)total_h );
 		if (!( metric.x > 0.0f ) || !( metric.y > 0.0f ))
 			return {};
-		auto optical_names = std::map<std::string, std::string>{};
+		struct OpticalPath {
+			std::string name;
+			uint32_t profile = 0;
+		};
+		auto optical_paths = std::map<std::string, OpticalPath>{};
 		auto optical_order = std::vector<std::string>{};
 		DcmSequenceOfItems *optical = nullptr;
 		if (ds->findAndGetSequence( DCM_OpticalPathSequence, optical ).good() && optical) {
 			for (auto *object = optical->nextInContainer( nullptr ); object; object = optical->nextInContainer( object )) {
 				auto *entry = OFstatic_cast( DcmItem *, object );
 				const auto id = DcmText( entry, DCM_OpticalPathIdentifier );
+				const auto profile = InternDcmIccProfile( *entry, *pyramid );
+				if (profile && pyramid->icc_profile.empty()) {
+					pyramid->icc_profile = pyramid->icc_profiles[profile - 1];
+					record_icc_properties( *pyramid );
+				}
 				auto name = DcmText( entry, DCM_OpticalPathDescription );
 				if (name.empty())
 					name = id;
-				optical_names[id] = channels == 3 && optical->card() == 1 ? std::string{} : name;
+				optical_paths[id] = { channels == 3 && optical->card() == 1 ? std::string{} : std::move( name ),
+					channels == 3 ? profile : 0u };
 				optical_order.push_back( id );
 			}
 		}
 		if (optical_order.empty()) {
 			optical_order.push_back( "" );
-			optical_names[""] = "";
+			optical_paths[""] = {};
 		}
 		if (channels == 1 && optical_order.size() == 1)
 			if (auto name = ContextText( ds, "CHANNEL_NAME" ); !name.empty())
-				optical_names[optical_order.front()] = std::move( name );
+				optical_paths[optical_order.front()].name = std::move( name );
 		DcmSequenceOfItems *per_frame = nullptr;
 		ds->findAndGetSequence( DCM_PerFrameFunctionalGroupsSequence, per_frame );
 		if (sparse && ( !per_frame || per_frame->card() != frames.size() ))
@@ -746,10 +735,12 @@ static std::vector<DcmPendingLevel> CollectDcmLevels (
 					id = DcmText( identification, DCM_OpticalPathIdentifier );
 				frame_object = per_frame->nextInContainer( frame_object );
 			}
-			if (x >= (int)total_w || y >= (int)total_h || !optical_names.contains( id ) ||
+			const auto path_info = optical_paths.find( id );
+			if (x >= (int)total_w || y >= (int)total_h || path_info == optical_paths.end() ||
 				!seen.emplace( id, z, x, y ).second)
 				return {};
-			const auto key = std::pair{ optical_names.at( id ), z };
+			const auto key = std::pair{ path_info->second.name, z };
+			const auto profile_id = path_info->second.profile;
 			auto [group, inserted] = group_indices.try_emplace( key, pending.size() );
 			if (inserted) {
 				auto next = DcmPendingLevel{};
@@ -761,6 +752,8 @@ static std::vector<DcmPendingLevel> CollectDcmLevels (
 				level.pixel_type = type;
 				level.pixel_type_declared = true;
 				level.max_pixel_value = effective_max;
+				level.icc_profile_id = profile_id;
+				level.icc_sample_max = uint32_t( stored_max );
 				level.plane = { key.first, key.second };
 				level.tile_w = cols;
 				level.tile_h = rows;
@@ -768,6 +761,10 @@ static std::vector<DcmPendingLevel> CollectDcmLevels (
 				pending.push_back( std::move( next ) );
 			}
 			auto &level = pending[group->second].level;
+// Legacy plane names can group optical paths with identical descriptions. A
+// single transform is valid only if every tile in the group uses that profile.
+			if (level.icc_profile_id != profile_id)
+				level.icc_profile_id = 0;
 			auto tile = Tile{};
 			tile.lr = { { x, y }, { (int)std::min<int64_t>( (int64_t)x + cols, total_w ),
 				(int)std::min<int64_t>( (int64_t)y + rows, total_h ) } };

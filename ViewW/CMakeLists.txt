@@ -12,16 +12,17 @@ foreach(httplib_file httplib.h LICENSE)
 endforeach()
 
 set(pyra_pvue_web "${PROJECT_SOURCE_DIR}/Pvue/web")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS index.html viewer.css viewer.js
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS index.html viewer.css viewer.js viewer_replay.js
 	"${pyra_pvue_web}/pvue_view.js" "${pyra_pvue_web}/pvue_worker.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/index.html" PYRA_WEB_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer.css" PYRA_WEB_CSS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer.js" PYRA_WEB_JS)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer_replay.js" PYRA_WEB_REPLAY_JS)
 file(READ "${pyra_pvue_web}/pvue_view.js" PYRA_WEB_PVUE_JS)
 file(READ "${pyra_pvue_web}/pvue_worker.js" PYRA_WEB_WORKER_JS)
 configure_file(web_assets.h.in "${CMAKE_CURRENT_BINARY_DIR}/web_assets.h" @ONLY)
 
-add_library(pyra_web_support STATIC web_server.cpp web_analyse.cpp)
+add_library(pyra_web_support STATIC web_server.cpp web_analyse.cpp web_recording.cpp)
 
 # The browser client: the output directory of an Emscripten build of Pvue/wasm
 # (see Pvue/README.md). When set, the viewer embeds it and renders in the browser

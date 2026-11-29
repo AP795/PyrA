@@ -19,6 +19,12 @@
 
 namespace pyra::pvue {
 
+#if defined(PYRA_PVUE_WITH_ICC)
+inline constexpr bool kIccSupported = true;
+#else
+inline constexpr bool kIccSupported = false;
+#endif
+
 // The property a gallery slide carries (one image per tile, Core/gallery.*).
 inline constexpr std::string_view kGalleryProperty = "gallery.members";
 
@@ -29,6 +35,7 @@ struct PlaneDesc {
 	pyra_pixel_format format = PYRA_PIXEL_RGB8;
 	double range = 255;					// full-scale sample value (max_sample_value)
 	double z = 0;						// NaN when only an index is known
+	bool icc_available = false;		// at least one resolution has a usable profile
 };
 
 
@@ -85,19 +92,20 @@ struct Frame {
 	uint32_t height = 0;
 	std::vector<unsigned char> samples;
 	std::vector<unsigned char> channel_samples[3];
+	std::vector<uint8_t> coverage;
 };
 
 
 // One plane rendered to RGBA8 by display_rgba (any pixel format). Returns OK,
 // INCOMPLETE (missing tiles are background) or the failure.
 pyra_status render_plane ( pyra_wsi *wsi, uint32_t plane, const ViewRect &view, Frame *frame,
-	std::string *error );
+	std::string *error, bool apply_icc = false );
 
 
 // The recipe's view: a composite renders each of its planes and composes them,
 // INCOMPLETE when any plane is; any other recipe renders its plane.
 pyra_status render_display ( pyra_wsi *wsi, const DisplayRecipe &recipe, const ViewRect &view, Frame *frame,
-	std::string *error );
+	std::string *error, bool apply_icc = false );
 
 
 // One rendered grey channel, as the C API returned it.

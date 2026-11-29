@@ -4,6 +4,9 @@
 
 #include "render_evaluator.h"
 
+#include "view_entries.h"
+#include "view_frame.h"
+
 #include <QDateTime>
 #include <QFileInfo>
 
@@ -41,6 +44,11 @@ QImage display_image ( const pyra::pvue::Frame &frame )
 }
 
 
+pyra::pvue::ViewRect view_rect ( const RenderRequest &request )
+{
+	return { request.xywh.x(), request.xywh.y(), request.xywh.width(), request.xywh.height(), request.mpp };
+}
+
 } // namespace
 
 
@@ -48,17 +56,9 @@ RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent
 {
 	if (!valid_render_request( view ))
 		return view;
-	const auto width = std::ceil( view.xywh.width() / view.mpp );
-	const auto height = std::ceil( view.xywh.height() / view.mpp );
-	if (width > kMaxRenderEdge || height > kMaxRenderEdge)
-		return view;
-	const auto band = std::ceil( width * std::clamp( halo_percent, 0, kViewHaloMaxPercent ) / 100.0 );
-	const auto raster_width = width + 2 * std::min( band, std::floor( ( kMaxRenderEdge - width ) / 2 ) );
-	const auto raster_height = height + 2 * std::min( band, std::floor( ( kMaxRenderEdge - height ) / 2 ) );
-	const auto center = view.xywh.center();
+	const auto rect = pyra::pvue::halo_view( view_rect( view ), std::clamp( halo_percent, 0, kViewHaloMaxPercent ) );
 	auto prepared = view;
-	const auto size = QSizeF( raster_width * view.mpp, raster_height * view.mpp );
-	prepared.xywh = QRectF( center - QPointF( size.width() / 2, size.height() / 2 ), size );
+	prepared.xywh = QRectF( rect.x_um, rect.y_um, rect.width_um, rect.height_um );
 	return prepared;
 }
 
@@ -66,37 +66,14 @@ RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent
 bool view_request_is_covered ( const RenderRequest &prepared, const RenderRequest &view )
 {
 	return valid_render_request( prepared ) && valid_render_request( view ) &&
-		prepared.plane == view.plane && prepared.mpp == view.mpp && prepared.xywh.contains( view.xywh );
+		prepared.plane == view.plane && pyra::pvue::view_covered( view_rect( prepared ), view_rect( view ) );
 }
 
 
 bool view_request_needs_refresh ( const RenderRequest &prepared, const RenderRequest &view )
 {
-	if (!view_request_is_covered( prepared, view ))
-		return true;
-	const auto margin_x = std::max( 0.0, ( prepared.xywh.width() - view.xywh.width() ) / 4 );
-	const auto margin_y = std::max( 0.0, ( prepared.xywh.height() - view.xywh.height() ) / 4 );
-	return !prepared.xywh.contains( view.xywh.adjusted( -margin_x, -margin_y, margin_x, margin_y ) );
-}
-
-
-TimingStats summarize_timings ( std::vector<double> milliseconds )
-{
-	auto stats = TimingStats{};
-	if (milliseconds.empty())
-		return stats;
-	std::sort( milliseconds.begin(), milliseconds.end() );
-	stats.count = milliseconds.size();
-	stats.total_ms = std::accumulate( milliseconds.begin(), milliseconds.end(), 0.0 );
-	stats.mean_ms = stats.total_ms / stats.count;
-	stats.min_ms = milliseconds.front();
-	stats.max_ms = milliseconds.back();
-	const auto middle = stats.count / 2;
-	stats.median_ms = stats.count % 2 ? milliseconds[middle]
-		: ( milliseconds[middle - 1] + milliseconds[middle] ) / 2;
-	stats.p95_ms = milliseconds[std::size_t( std::ceil( 0.95 * stats.count ) ) - 1];
-	stats.renders_per_second = stats.total_ms > 0 ? 1000.0 * stats.count / stats.total_ms : 0.0;
-	return stats;
+	return !( valid_render_request( prepared ) && valid_render_request( view ) &&
+		prepared.plane == view.plane && pyra::pvue::view_served( view_rect( prepared ), view_rect( view ) ) );
 }
 
 
@@ -145,26 +122,16 @@ QString ReplayReport::text () const
 	return QStringLiteral( "Recorded on: %1\nBackend: %2\nOpen: %3 ms\n" )
 		.arg( recorded_on.isEmpty() ? QStringLiteral( "N/A" ) : recorded_on, backend ).arg( open_ms, 0, 'f', 3 ) +
 		reader_settings_text( options ) + output_text +
-		QStringLiteral( "Cache lookups during this replay:\n" ) + cache_report_text( options, cache ) + QStringLiteral(
-		"Replay: existing slide/cache state retained\n"
-		"Recorded: %1   Attempted: %2\nFailed: %3   Incomplete: %4\n"
-		"Cancelled: %5\n\nRender calls (all attempts):\n"
-		"Total: %6 ms\nMean: %7 ms\nMedian: %8 ms\nP95: %9 ms\n"
-		"Min / max: %10 / %11 ms\nThroughput: %12 renders/s\n\n"
-		"Replay wall time: %13 ms\n"
+		QStringLiteral( "Cache lookups during this replay:\n" ) + cache_report_text( options, cache ) +
+		QStringLiteral( "Replay: existing slide/cache state retained\n" ) +
+		QString::fromStdString( pyra::pvue::replay_run_text( { recorded, timing, failed, incomplete, cancelled, wall_ms } ) ) +
+		QStringLiteral(
 		"Render timing covers the C API calls (backend decoding, sampling, output copy) and Pvue's display "
 		"conversion, with the R, G and B renders and their composition for a colour view; "
 		"excludes the Qt image copy and painting.\n"
 		"Cache limits apply per context; one C API call at a time.\n"
 		"Opening and the GUI overview/view can warm caches. Reopening resets the library context, "
-		"not the OS file cache.\n%14" )
-		.arg( qulonglong( recorded ) ).arg( qulonglong( timing.count ) )
-		.arg( qulonglong( failed ) ).arg( qulonglong( incomplete ) )
-		.arg( cancelled ? QStringLiteral( "yes" ) : QStringLiteral( "no" ) )
-		.arg( timing.total_ms, 0, 'f', 3 ).arg( timing.mean_ms, 0, 'f', 3 )
-		.arg( timing.median_ms, 0, 'f', 3 ).arg( timing.p95_ms, 0, 'f', 3 )
-		.arg( timing.min_ms, 0, 'f', 3 ).arg( timing.max_ms, 0, 'f', 3 )
-		.arg( timing.renders_per_second, 0, 'f', 2 ).arg( wall_ms, 0, 'f', 3 ).arg( error );
+		"not the OS file cache.\n%1" ).arg( error );
 }
 
 
@@ -261,16 +228,10 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 		plane.struct_size = sizeof( plane );
 		if (pyra_get_plane_info( wsi_, i, &plane, &error ) != PYRA_OK)
 			continue;
-		const auto name = QString::fromUtf8( plane.channel );
 		const auto z_is_index = !std::isfinite( plane.z_um );
-		const auto z = z_is_index ? double( i ) : plane.z_um;
-		const auto label = ( z_is_index ? QStringLiteral( "%1 | Z plane %2 | %3 levels" ) :
-			QStringLiteral( "%1 | z=%2 µm | %3 levels" ) )
-			.arg( name.isEmpty() ? QStringLiteral( "Default" ) : name )
-			.arg( z_is_index ? z + 1 : z ).arg( plane.level_count );
-		info.planes.push_back( { { name, z },
+		info.planes.push_back( { { QString::fromUtf8( plane.channel ), z_is_index ? double( i ) : plane.z_um },
 			QRectF( plane.bounds.x_um, plane.bounds.y_um, plane.bounds.width_um, plane.bounds.height_um ),
-			float( plane.native_mpp ), label, i, plane.pixel_format, plane.max_sample_value, z_is_index } );
+			float( plane.native_mpp ), {}, i, plane.pixel_format, plane.max_sample_value, z_is_index } );
 	}
 	info.metadata = QStringLiteral( "%1\n\n" ).arg( path );
 	if (pyra_get_property_count( wsi_, &count, &error ) != PYRA_OK) {
@@ -305,35 +266,31 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 }
 
 
-// The slide's colour composites lead the plane list, one entry per focal plane
-// with its R plane's geometry; the one at the default plane's Z (else the first)
-// becomes the default, as in ViewW.
+// The plane list is Pvue's (view_entries), as ViewW's: the slide's colour
+// composites first, one per focal plane with its R plane's geometry, then every
+// plane, with their labels and the entry a first open selects.
 void RenderEvaluator::add_colour_planes ( OpenInfo *info ) const
 {
-	const auto around_default = pyra::pvue::display_recipe( descs_, gallery_,
-		info->planes[info->default_plane_index].index );
-	auto colour = std::vector<PlaneInfo>{};
-	auto preferred = 0;
-	for (const auto &composite : pyra::pvue::display_composites( descs_, gallery_ )) {
-		const auto reference = std::find_if( info->planes.begin(), info->planes.end(), [&composite] ( const auto &plane ) {
-			return plane.index == composite.planes.front();
+	const auto planes = std::move( info->planes );
+	const auto list = pyra::pvue::view_entries( descs_, gallery_, planes[info->default_plane_index].index );
+	info->planes.clear();
+	for (const auto &view : list.entries) {
+		const auto reference = std::find_if( planes.begin(), planes.end(), [&view] ( const auto &plane ) {
+			return plane.index == view.reference;
 		} );
-		if (reference == info->planes.end())
+		if (reference == planes.end())
 			continue;
-		if (composite.planes == around_default.planes)
-			preferred = int( colour.size() );
 		auto entry = *reference;
-		entry.plane = { QString::fromUtf8( kColourChannel ), reference->plane.zlevel, true };
-		entry.label = QStringLiteral( "%1 | %2" ).arg( QString::fromUtf8( kColourChannel ),
-			reference->label.section( QStringLiteral( " | " ), 1 ) );
-		entry.pixel_format = PYRA_PIXEL_RGB8;
-		entry.max_sample_value = 255;
-		colour.push_back( std::move( entry ) );
+		entry.label = QString::fromStdString( view.label );
+		entry.icc_available = view.icc_available;
+		if (view.display) {
+			entry.plane = { QString::fromUtf8( kColourChannel ), reference->plane.zlevel, true };
+			entry.pixel_format = PYRA_PIXEL_RGB8;
+			entry.max_sample_value = 255;
+		}
+		info->planes.push_back( std::move( entry ) );
 	}
-	if (colour.empty())
-		return;
-	info->planes.insert( info->planes.begin(), colour.begin(), colour.end() );
-	info->default_plane_index = preferred;
+	info->default_plane_index = int( std::min( list.preferred, info->planes.size() - 1 ) );
 }
 
 
@@ -354,8 +311,8 @@ RenderResult RenderEvaluator::overview ( const PlaneSelection &plane )
 		return result;
 	}
 	const auto &rect = found->bounds;
-	const auto mpp = std::max( rect.width(), rect.height() ) / kOverviewEdge;
-	return render_frame( { rect, mpp, plane }, true, RenderPurpose::Overview );
+	const auto overview = pyra::pvue::overview_view( { rect.x(), rect.y(), rect.width(), rect.height(), 0 } );
+	return render_frame( { rect, overview.mpp, plane }, true, RenderPurpose::Overview );
 }
 
 
@@ -398,7 +355,8 @@ RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
 			request.xywh.height(), request.mpp };
 		auto reason = std::string{};
 		const auto start = Clock::now();
-		const auto status = pyra::pvue::render_display( wsi_, recipe, view, &frame_, &reason );
+		const auto status = pyra::pvue::render_display( wsi_, recipe, view, &frame_, &reason,
+			apply_icc_ && plane->icc_available );
 		result.render_ms = elapsed_ms( start );
 		if (purpose == RenderPurpose::Viewport && options_.backend == PYRA_BACKEND_NATIVE) {
 			auto usage = pyra_cache_usage{ sizeof( pyra_cache_usage ) };

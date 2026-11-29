@@ -676,7 +676,7 @@ static size_t LevelDecodedBytes ( const Level &level )
 template <typename pixeltype>
 static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 	Ppyr &pyramid, int src_level_no, int factor,
-	const Dim2D<int> &dst_dimensions )
+	const Dim2D<int> &dst_dimensions, std::vector<Rtlbr<int>> *icc_coverage )
 {
 	auto dst = Pwhl<pixeltype>( dst_dimensions );
 	if (!dst.p)
@@ -696,6 +696,14 @@ static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 // The most one tile may take in either kind: a compressed entry is at most the
 // level's largest assembled tile; a decoded slot under PerPyramid is the arena's,
 // which can exceed this level's own tile.
+	const auto bounds = Rtlbr<int>{ { 0, 0 }, { dst.w, dst.h } };
+	const auto add_coverage = [&] ( const Rtlbr<int> &rect ) {
+		auto relative = Rtlbr<int>{ { rect.tl.x - origin.x, rect.tl.y - origin.y },
+			{ rect.br.x - origin.x, rect.br.y - origin.y } };
+		auto sampled = IntersectRect( bounds, decimated_bounds( relative, factor ) );
+		if (!sampled.is_empty())
+			icc_coverage->push_back( sampled );
+	};
 	const auto compressed_slot_bytes = src.tile_buffer_bytes;
 	const auto decoded_slot_bytes = std::max( (size_t)src.tile_w * (size_t)src.tile_h *
 		pixel_size_bytes( src.pixel_type ), cache_pool( pyramid, true, src_level_no ).slot_bytes() );
@@ -737,7 +745,9 @@ static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 				if (pbd.p && pbd.w > 0 && pbd.h > 0) {
 					(void)decimate_into( pbd,
 						{ tile.lr.tl.x - origin.x, tile.lr.tl.y - origin.y }, factor,
-						{ { 0, 0 }, { dst.w, dst.h } }, dst, { 0, 0 } );
+						bounds, dst, { 0, 0 } );
+					if (icc_coverage && !src.synthetic)
+						add_coverage( { tile.lr.tl, { tile.lr.tl.x + pbd.w, tile.lr.tl.y + pbd.h } } );
 				}
 			}
 		}
@@ -774,6 +784,9 @@ static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 		}
 	}
 	flush();
+	if (complete && icc_coverage && src.synthetic)
+		for (const auto &rect : src.icc_coverage)
+			add_coverage( rect );
 	return complete ? std::move( dst ) : Pwhl<pixeltype>{};
 }
 
@@ -860,12 +873,14 @@ static void BuildCoarseLevelsForPlane ( WsiLoader &loader, Ppyr &pyramid,
 		auto dims = Dim2D<int>{
 			std::max( 1, ( src_w + factor - 1 ) / factor ),
 			std::max( 1, ( src_h + factor - 1 ) / factor ) };
-		auto image = DecimateLevelIntoImage<pixeltype>(
-			loader, pyramid, src_no, factor, dims );
+		auto level = Level{};
+		level.icc_profile_id = src.icc_profile_id;
+		level.icc_sample_max = src.icc_sample_max;
+		auto image = DecimateLevelIntoImage<pixeltype>( loader, pyramid, src_no, factor, dims,
+			level.icc_profile_id ? &level.icc_coverage : nullptr );
 		if (!image.is_set())
 			break;
 
-		auto level = Level{};
 		level.plane = plane;
 		level.pixel_type = src.pixel_type;
 		level.pixel_type_declared = src.pixel_type_declared;

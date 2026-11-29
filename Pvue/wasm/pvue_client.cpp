@@ -8,6 +8,7 @@
 // the server sends as they are stored. Flat exports for pvue_worker.js; one
 // slide at a time, used from one worker thread.
 
+#include "cache_text.h"
 #include "display_rgba.h"
 #include "pvue_cache.h"
 #include "pvue_http.h"
@@ -31,7 +32,7 @@ struct Client {
 	pyra_context *context = nullptr;
 	uint64_t compressed_bytes = 0;		// the compressed cache's budget
 	uint64_t decoded_bytes = 0;			// the decoded cache's budget (0: none)
-	std::array<double, 10> cache{};		// pvue_client_cache's answer
+	std::array<double, 15> cache{};		// pvue_client_cache's answer
 	pyra_wsi *wsi = nullptr;
 	std::string error;
 	std::vector<pyra_tile_id> missing;
@@ -163,11 +164,11 @@ EMSCRIPTEN_KEEPALIVE const pyra_tile_id *pvue_client_missing ()
 // Renders a rectangle (microns) of one plane at `mpp` to RGBA8. Returns OK,
 // INCOMPLETE (missing tiles are background and now queued) or an error.
 EMSCRIPTEN_KEEPALIVE int pvue_client_render ( uint32_t plane, double x, double y, double width, double height,
-	double mpp )
+	double mpp, int apply_icc )
 {
 	auto error = std::string{};
 	const auto status = pyra::pvue::render_plane( client.wsi, plane, view_rect( x, y, width, height, mpp ),
-		&client.frame, &error );
+		&client.frame, &error, apply_icc != 0 );
 	report( status == PYRA_INCOMPLETE ? PYRA_OK : status, error );
 	return status;
 }
@@ -177,14 +178,20 @@ EMSCRIPTEN_KEEPALIVE int pvue_client_render ( uint32_t plane, double x, double y
 // channels when the slide has them, otherwise the plane itself. Same results as
 // pvue_client_render.
 EMSCRIPTEN_KEEPALIVE int pvue_client_render_display ( uint32_t reference, double x, double y, double width,
-	double height, double mpp )
+	double height, double mpp, int apply_icc )
 {
 	const auto recipe = pyra::pvue::display_recipe( client.planes, client.gallery, reference );
 	auto error = std::string{};
 	const auto status = pyra::pvue::render_display( client.wsi, recipe, view_rect( x, y, width, height, mpp ),
-		&client.frame, &error );
+		&client.frame, &error, apply_icc != 0 );
 	report( status == PYRA_INCOMPLETE ? PYRA_OK : status, error );
 	return status;
+}
+
+
+EMSCRIPTEN_KEEPALIVE int pvue_client_icc_supported ()
+{
+	return pyra::pvue::kIccSupported;
 }
 
 
@@ -229,7 +236,10 @@ EMSCRIPTEN_KEEPALIVE const char *pvue_client_error () { return client.error.c_st
 
 // The open slide's caches, as doubles: compressed bytes in use, budget, hits
 // and misses, then the same for decoded, then the tiles each holds, compressed
-// and decoded (pvue::cache_use). Null without an open slide.
+// and decoded (pvue::cache_use); then a per-level cache's share at the last
+// render's level (pvue::level_use): its index (-2 in Arena topology), whether it
+// is synthetic, the compressed and decoded tiles held there and the decoded
+// slots allocated. Null without an open slide.
 EMSCRIPTEN_KEEPALIVE const double *pvue_client_cache ()
 {
 	if (!client.context)
@@ -239,7 +249,11 @@ EMSCRIPTEN_KEEPALIVE const double *pvue_client_cache ()
 		return nullptr;
 	client.cache = { double( use.compressed_bytes ), double( use.compressed_cap ), double( use.compressed_hits ),
 		double( use.compressed_misses ), double( use.decoded_bytes ), double( use.decoded_cap ), double( use.decoded_hits ),
-		double( use.decoded_misses ), double( use.compressed_tiles ), double( use.decoded_tiles ) };
+		double( use.decoded_misses ), double( use.compressed_tiles ), double( use.decoded_tiles ), -2, 0, 0, 0, 0 };
+	if (auto level = pyra::pvue::LevelUse{}; pyra::pvue::level_use( client.wsi, -1, &level ))
+		std::copy_n( std::array<double, 5>{ double( level.level ), level.synthetic ? 1.0 : 0.0,
+			double( level.compressed_tiles ), double( level.decoded_tiles ), double( level.decoded_slots ) }.begin(), 5,
+			client.cache.begin() + 10 );
 	return client.cache.data();
 }
 

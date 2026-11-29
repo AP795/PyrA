@@ -32,7 +32,7 @@
 
 namespace priml {
 
-inline constexpr uint32_t kRemoteGeometryVersion = 1;
+inline constexpr uint32_t kRemoteGeometryVersion = 2;
 
 // Edge of the virtual tiles a synthetic level is offered as.
 inline constexpr int kRemoteSyntheticTileEdge = 512;

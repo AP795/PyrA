@@ -1,0 +1,32 @@
+# Pvue's frame rules (view_frame.h), one case per line, checked by both
+# tests/view_frame_test.cpp and web/pvue_view_test.cjs so that the C++ rule and
+# its JS twin cannot drift apart. Rectangles are x y width height mpp (microns).
+#
+# halo <view x y w h mpp> <halo %> <max edge> -> <x y w h>
+halo 100 50 640 480 1 20 4096 -> -28 -78 896 736
+halo 100 50 4000 1000 1 20 4096 -> 52 -750 4096 2600
+halo 100 200 512 256 0.5 20 4096 -> -2.5 97.5 717 461
+halo 100 200 512 256 0.5 10 4096 -> 48.5 148.5 615 359
+halo 100 200 512 256 0.5 0 4096 -> 100 200 512 256
+halo 100 200 512 256 0.5 -5 4096 -> 100 200 512 256
+halo 0 0 3900 1000 1 20 4096 -> -98 -780 4096 2560
+halo 0 0 5000 100 1 20 4096 -> 0 -1000 5000 2100
+#
+# covered <frame x y w h mpp> <view x y w h mpp> -> 1|0
+covered -28 -78 896 736 1 100 50 640 480 1 -> 1
+covered -28 -78 896 736 1 228 50 640 480 1 -> 1
+covered -28 -78 896 736 1 229 50 640 480 1 -> 0
+covered -28 -78 896 736 1 100 50 640 480 2 -> 0
+#
+# served <frame x y w h mpp> <view x y w h mpp> -> 1|0
+served -28 -78 896 736 1 100 50 640 480 1 -> 1
+served -28 -78 896 736 1 160 50 640 480 1 -> 1
+served -28 -78 896 736 1 170 50 640 480 1 -> 0
+served -28 -78 896 736 1 100 -10 640 480 1 -> 1
+served -28 -78 896 736 1 100 -20 640 480 1 -> 0
+served 100 50 640 480 1 100 50 640 480 1 -> 1
+served 100 50 640 480 1 101 50 640 480 1 -> 0
+#
+# overview <bounds x y w h> <overview edge> -> <mpp>
+overview 0 0 51200 25600 256 -> 200
+overview 10 20 1000 3000 256 -> 11.71875

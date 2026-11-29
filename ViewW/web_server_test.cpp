@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "web_server.h"
+#include "view_compose.h"
 
 #if PYRA_WEB_WITH_BRIDGE
 #include "chunk_process.h"
@@ -347,6 +348,44 @@ int main ( int argc, char **argv )
 			pyra_close( native, nullptr );
 			pyra_context_destroy( context, nullptr );
 			require( compared >= 4 * 20, std::format( "Only {} channel tiles were compared", compared ).c_str() );
+		} );
+		run( "test_web_http_composite_matches_channels_and_overview", [&] {
+			const auto verify = [&] ( const char *file, uint32_t reference ) {
+				const auto version = open( client, headers, file );
+				for (const auto *region : { "&x=0&y=0&width=16&height=16&mpp=1", "&overview=1" }) {
+					const auto url = std::format( "/api/render?generation={}{}", version, region );
+					const auto colour = client.Get( url + std::format( "&plane={}&display=true", reference ), headers );
+					require( colour && colour->status == 200 && !colour->body.empty() &&
+						colour->get_header_value( "X-Pyra-Incomplete" ) == "0", "The HTTP composite did not complete" );
+					auto different = false;
+					for (auto channel = 0u; channel < 3; ++channel) {
+						const auto raw = client.Get( url + std::format( "&plane={}", reference + channel ), headers );
+						require( raw && raw->status == 200 && raw->body.size() == colour->body.size(),
+							"The composite and plane rasters differ in size" );
+						for (auto offset = size_t{}; offset < raw->body.size(); offset += 4) {
+							require( raw->body[offset] == colour->body[offset + channel],
+								"The HTTP composite does not contain the source channel" );
+							different |= colour->body[offset] != colour->body[offset + channel];
+						}
+					}
+					require( different, "The HTTP composite was served as grayscale" );
+				}
+			};
+			verify( "channels_rgb.ptf", 1 );
+			verify( "channels_rgb16.ptf", 0 );
+		} );
+		run( "test_web_render_icc", [&] {
+			const auto version = open( client, headers, "icc_rgb8.ptf" );
+			const auto url = std::format( "/api/render?generation={}&plane=0", version );
+			for (const auto *region : { "&x=-2&y=0&width=1250&height=8&mpp=1", "&overview=1" }) {
+				const auto raw = client.Get( url + region, headers );
+				const auto off = client.Get( url + region + "&icc=0", headers );
+				const auto on = client.Get( url + region + "&icc=1", headers );
+				require( raw && off && on && raw->status == 200 && off->status == 200 && on->status == 200,
+					"ICC render failed" );
+				require( raw->body == off->body, "Omitting ICC did not match off" );
+				require( ( on->body != off->body ) == pyra::pvue::kIccSupported, "Wrong ICC response mode" );
+			}
 		} );
 		run( "test_web_render_htj2k_is_lossless", [&] {
 			const auto version = open( client, headers, "images/rgb8/rgb8.glr" );
@@ -867,6 +906,51 @@ int main ( int argc, char **argv )
 				"&plane=0&x=0&y=0&width=" + std::to_string( pyra::web::kMaxRenderEdge + 1 ) + "&height=2&mpp=1", headers );
 			require( response && response->status == 400, "Oversized raster accepted" );
 		} );
+		run( "test_web_recording_check_and_report", [&] {
+			const auto opened = client.Post( "/api/open", headers, httplib::Params{ { "path", "coarse.ptf" } } );
+			require( opened && opened->status == 200, "coarse.ptf did not open" );
+// The first plane-list entry, as the server lists it: its own recording fits.
+			const auto body = opened->body;
+			const auto views = body.find( "\"views\":[" );
+			require( views != std::string::npos, "no plane list" );
+			const auto field = [&body, views] ( const std::string &name ) {
+				const auto at = body.find( "\"" + name + "\":", views ) + name.size() + 3;
+				return body.substr( at, body.find_first_of( ",}", at ) - at );
+			};
+			auto channel = field( "channel" );
+			channel = channel.substr( 1, channel.size() - 2 );
+			const auto z = field( "z" );
+			const auto display = field( "display" ) == "true" ? "1" : "0";
+			const auto recording = std::string( "pvue-recording 1\nsource coarse.ptf\n" ) +
+				"plane " + display + " 0 " + z + " 0 0 1 1 " + channel + "\n" +
+				"request " + display + " " + z + " 0 0 1 1 1 " + channel + "\n";
+			auto checked = client.Post( "/api/recording/check", headers, recording, "text/plain" );
+			require( checked && checked->status == 200 && checked->body == "{\"fits\":true}",
+				( "a recording of the open slide's plane did not fit: " + ( checked ? checked->body : std::string() ) ).c_str() );
+			const auto wider = std::string( "pvue-recording 1\nsource larger.ptf\n" ) +
+				"plane " + display + " 0 " + z + " 0 0 1000000 1000000 " + channel + "\n" +
+				"request " + display + " " + z + " 0 0 1000000 1000000 1 " + channel + "\n";
+			checked = client.Post( "/api/recording/check", headers, wider, "text/plain" );
+			require( checked && checked->status == 200 && checked->body.find( "\"fits\":false" ) != std::string::npos &&
+				checked->body.find( "this slide's plane spans" ) != std::string::npos,
+				"The recording check did not explain the incompatible bounds" );
+			checked = client.Post( "/api/recording/check?generation=0", headers, recording, "text/plain" );
+			require( checked && checked->status == 409, "The recording check accepted a stale slide generation" );
+			checked = client.Post( "/api/recording/check", headers, recording + "plane 0 0 0 0 0 1 1 nope\nrequest 0 0 0 0 1 1 1 nope\n",
+				"text/plain" );
+			require( checked && checked->status == 200 && checked->body.find( "\"fits\":false" ) != std::string::npos &&
+				checked->body.find( "this slide has no plane" ) != std::string::npos, "a missing plane was not reported" );
+			checked = client.Post( "/api/recording/check", headers, "not a recording", "text/plain" );
+			require( checked && checked->status == 400, "a malformed recording was accepted" );
+			const auto report = client.Post( "/api/recording/report", headers, httplib::Params{ { "recorded", "2" },
+				{ "failed", "0" }, { "incomplete", "1" }, { "cancelled", "0" }, { "wall_ms", "12.5" }, { "times", "1,3" },
+				{ "source", "a.svs" }, { "path", "b.svs" }, { "renderer", "the server" } } );
+			require( report && report->status == 200 &&
+				report->body.find( "Recorded on: a.svs\\u000aReplayed on: b.svs" ) != std::string::npos &&
+				report->body.find( "Recorded: 2   Attempted: 2\\u000aFailed: 0   Incomplete: 1" ) != std::string::npos &&
+				report->body.find( "Median: 2.000 ms" ) != std::string::npos,
+				( "the replay report is not Pvue's: " + ( report ? report->body : std::string() ) ).c_str() );
+		} );
 		run( "test_web_rejects_nonfinite_mpp", [&] {
 			const auto version = open( client, headers, "coarse.ptf" );
 			const auto response = client.Get( "/api/render?generation=" + std::to_string( version ) +
@@ -885,8 +969,12 @@ int main ( int argc, char **argv )
 			require( response && response->status == 200, "ZYP stack did not open through the web API" );
 			auto count = 0;
 			for (auto pos = size_t{}; ( pos = response->body.find( "\"z_is_index\":true", pos ) ) != std::string::npos; ++pos) ++count;
-			require( count == 5 && response->body.find( "nan" ) == std::string::npos &&
-				response->body.find( "pyra.default-plane-index" ) != std::string::npos,
+// Five planes, and their five entries in the plane list (Pvue's view_entries),
+// which a first open selects at the central plane.
+			require( count == 10 && response->body.find( "nan" ) == std::string::npos &&
+				response->body.find( "pyra.default-plane-index" ) != std::string::npos &&
+				response->body.find( "\"preferred_view\":\"2\"" ) != std::string::npos &&
+				response->body.find( "\"z_label\":\"Z plane 3\"" ) != std::string::npos,
 				"Web ZYP planes lost their index units or central-plane preference" );
 			const auto version = generation( response->body );
 			for (auto plane = 0; plane < 5; ++plane) {

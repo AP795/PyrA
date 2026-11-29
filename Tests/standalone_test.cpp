@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
+#include "dcm_color.h"
 #include "img_codec.h"
 #include "ptf_write.h"
 #include "tiff_inc.h"
@@ -17,6 +18,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 bool run_wsi_buffers_tests ( std::ostream &console, std::ostream *file );
@@ -177,6 +179,65 @@ void write_color_fixture ( const std::filesystem::path &output,
 }
 
 
+// Standard sRGB primaries with a lifted, linear input curve. A real black
+// sample maps to sRGB code 56, which exposes accidental transforms of holes.
+std::vector<uint8_t> test_icc_profile ()
+{
+	auto profile = std::vector<uint8_t>{};
+	require( priml::make_dcm_rgb_profile( 255, 255, &profile, nullptr ), "Cannot create ICC fixture profile" );
+	const auto read32 = [&] ( size_t pos ) {
+		return ( uint32_t( profile[pos] ) << 24 ) | ( uint32_t( profile[pos + 1] ) << 16 ) |
+			( uint32_t( profile[pos + 2] ) << 8 ) | profile[pos + 3];
+	};
+	const auto tags = read32( 128 );
+	for (auto i = 0u; i < tags; ++i) {
+		const auto entry = 132 + size_t( i ) * 12;
+		if (std::string_view( reinterpret_cast<const char *>( profile.data() + entry ), 4 ) != "rTRC")
+			continue;
+		const auto offset = read32( entry + 4 );
+		const auto entries = read32( offset + 8 );
+		for (auto j = 0u; j < entries; ++j) {
+			const auto linear = 0.04 + 0.96 * j / ( entries - 1 );
+			const auto code = uint16_t( std::lround( linear * 65535 ) );
+			profile[offset + 12 + 2 * j] = uint8_t( code >> 8 );
+			profile[offset + 13 + 2 * j] = uint8_t( code );
+		}
+		return profile;
+	}
+	throw std::runtime_error( "Fixture profile has no RGB curve" );
+}
+
+
+template <typename Pixel>
+void write_icc_fixture ( const std::filesystem::path &path, priml::ImgCodec codec, Pixel mid,
+	int sample_max, std::vector<uint8_t> profile )
+{
+	auto writer = priml::PtfWriter{};
+	auto error = std::string{};
+	require( writer.open( path.string(), &error ), error );
+	auto spec = priml::PtfLevelSpec{};
+	spec.tags.valid = true;
+	spec.tags.mpp = 1;
+	spec.tags.pixel_type = priml::pixel_type_of<Pixel>::value;
+	spec.tags.max_pixel_value = sample_max;
+	spec.size = { 2048, 2048 };
+	spec.tile = { 256, 256 };
+	spec.codec = codec;
+	spec.icc_profile = std::move( profile );
+	spec.encode.quality = codec == priml::ImgCodec::Jpeg
+		? priml::kImageDefaultLossyQuality : priml::kImageLosslessQuality;
+	const auto fetch = priml::PtfTileFetch<Pixel>(
+		[&] ( const priml::Rtlbr<int> &area, priml::Pwhl<Pixel> *tile ) {
+			if (area.tl.x >= spec.size.w / 2)
+				return false;
+			std::fill( tile->buf.begin(), tile->buf.end(), area.tl.x == 0 ? Pixel{} : mid );
+			return true;
+		} );
+	require( writer.add_level( spec, fetch, &error ), error );
+	require( writer.close( &error ), error );
+}
+
+
 // A slide of named monochrome channels (the C API's channel planes), one level
 // each, every channel a different gradient so a composite shows which is which.
 template <typename Pixel>
@@ -292,6 +353,15 @@ int main ( int argc, char **argv )
 		write_color_fixture( output, "rgb8.ptf", priml::ImgCodec::Jpeg, priml::Rgb8{ 37, 117, 220 }, 255 );
 #if USE_OPENJPEG
 		write_color_fixture( output, "rgb16.ptf", priml::ImgCodec::Jp2k, priml::Rgb16{ 511, 2048, 4095 }, 4095 );
+#endif
+	} );
+	passed &= run_case( "write_icc_fixtures", [&] {
+		const auto output = std::filesystem::path( argv[1] );
+		const auto profile = test_icc_profile();
+		write_icc_fixture( output / "icc_rgb8.ptf", priml::ImgCodec::Jpeg, priml::Rgb8{ 128, 128, 128 }, 255, profile );
+		write_icc_fixture( output / "icc_invalid.ptf", priml::ImgCodec::Jpeg, priml::Rgb8{ 128, 128, 128 }, 255, { 1, 2, 3 } );
+#if USE_OPENJPEG
+		write_icc_fixture( output / "icc_rgb16.ptf", priml::ImgCodec::Jp2k, priml::Rgb16{ 233, 32768, 65535 }, 65535, profile );
 #endif
 	} );
 	passed &= run_case( "write_c_api_channel_fixtures", [&] {

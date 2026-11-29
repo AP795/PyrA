@@ -4,6 +4,8 @@
 
 #include "viewer_recording.h"
 
+#include "recording.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,10 +20,6 @@ namespace {
 // Version 2 dropped the source size and modification time: a recording fits a
 // slide by what it showed, not by its file.
 constexpr auto kRecordingVersion = 2;
-// Margin, in output pixels of each request, by which the part of a recorded
-// view on the recorded slide may pass a new slide's plane edge: a difference
-// under one output pixel does not show.
-constexpr auto kFitMarginPixels = 1.0;
 
 QJsonArray rectangle_json ( const QRectF &rect )
 {
@@ -61,13 +59,6 @@ const PlaneInfo *find_plane ( const std::vector<PlaneInfo> &planes, const PlaneS
 		return info.plane == plane;
 	} );
 	return found == planes.end() ? nullptr : &*found;
-}
-
-
-QString plane_name ( const PlaneSelection &plane )
-{
-	return QStringLiteral( "\"%1\" z=%2" ).arg( plane.channel.isEmpty() ? QStringLiteral( "Default" ) : plane.channel )
-		.arg( plane.zlevel );
 }
 
 } // namespace
@@ -161,36 +152,23 @@ QString validate_recording ( const ViewerRecording &recording )
 }
 
 
+// Pvue's rule (recording.h), which ViewW's server applies to the page's recordings.
 QString recording_fits ( const ViewerRecording &recording, const std::vector<PlaneInfo> &planes )
 {
-	const auto span = [] ( const QRectF &rect ) {
-		return QStringLiteral( "(%1, %2)–(%3, %4) µm" ).arg( rect.left(), 0, 'f', 1 ).arg( rect.top(), 0, 'f', 1 )
-			.arg( rect.right(), 0, 'f', 1 ).arg( rect.bottom(), 0, 'f', 1 );
+	const auto plane_of = [] ( const PlaneInfo &plane ) {
+		return pyra::pvue::RecordedPlane{ plane.plane.channel.toStdString(), plane.plane.zlevel, plane.plane.display,
+			plane.z_is_index, plane.bounds.x(), plane.bounds.y(), plane.bounds.width(), plane.bounds.height() };
 	};
-	auto number = std::size_t{ 0 };
-	for (const auto &request : recording.requests) {
-		++number;
-		const auto *before = find_plane( recording.planes, request.plane );
-		if (!before)
-			return QStringLiteral( "a recorded request refers to a plane the recording does not describe" );
-		const auto *after = find_plane( planes, request.plane );
-		if (!after)
-			return QStringLiteral( "this slide has no plane %1" ).arg( plane_name( request.plane ) );
-		if (before->z_is_index != after->z_is_index)
-			return QStringLiteral( "plane %1 gives Z as %2 here, as %3 in the recording" ).arg( plane_name( request.plane ),
-				after->z_is_index ? QStringLiteral( "an index" ) : QStringLiteral( "µm" ),
-				before->z_is_index ? QStringLiteral( "an index" ) : QStringLiteral( "µm" ) );
-// Only the part of the view on the recorded slide counts: halo and fit margins
-// beyond it showed nothing there either.
-		const auto shown = request.xywh.intersected( before->bounds );
-		if (shown.isEmpty())
-			continue;
-		const auto margin = kFitMarginPixels * request.mpp;
-		if (!after->bounds.adjusted( -margin, -margin, margin, margin ).contains( shown ))
-			return QStringLiteral( "recorded view %1 showed %2 of plane %3; this slide's plane spans %4" )
-				.arg( qulonglong( number ) ).arg( span( shown ), plane_name( request.plane ), span( after->bounds ) );
-	}
-	return {};
+	auto recorded = pyra::pvue::Recording{ recording.source.toStdString() };
+	for (const auto &plane : recording.planes)
+		recorded.planes.push_back( plane_of( plane ) );
+	for (const auto &request : recording.requests)
+		recorded.requests.push_back( { request.xywh.x(), request.xywh.y(), request.xywh.width(), request.xywh.height(),
+			request.mpp, request.plane.channel.toStdString(), request.plane.zlevel, request.plane.display } );
+	auto slide = std::vector<pyra::pvue::RecordedPlane>{};
+	for (const auto &plane : planes)
+		slide.push_back( plane_of( plane ) );
+	return QString::fromStdString( pyra::pvue::recording_fits( recorded, slide ) );
 }
 
 } // namespace pyra::test

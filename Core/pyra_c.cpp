@@ -8,6 +8,7 @@
 #include "gallery_scan.h"
 #include "pyra_openslide.h"
 #include "remote_pyramid.h"
+#include "render_coverage.h"
 #include "synthetic.h"
 #include "wsi.h"
 
@@ -855,6 +856,38 @@ pyra_status pyra_get_plane_info ( pyra_wsi *wsi, uint32_t plane_index,
 }
 
 
+static const std::vector<uint8_t> *level_icc_profile ( const priml::Ppyr &pyramid, const priml::Level &level )
+{
+	if (!level.icc_profile_id || level.tile_codec == priml::ImgCodec::Jxl)
+		return nullptr;
+	return &pyramid.icc_profiles[level.icc_profile_id - 1];
+}
+
+
+pyra_status pyra_get_level_icc_profile ( pyra_wsi *wsi, uint32_t plane_index,
+	uint32_t level_index, const uint8_t **profile, size_t *size, pyra_error *error )
+{
+	return api_call( error, [&] {
+		require( wsi && profile && size, "Slide and ICC profile outputs are required" );
+		auto guard = std::scoped_lock( wsi->context_->mutex_ );
+		const auto &state = *wsi->state_;
+		const std::vector<uint8_t> *bytes = nullptr;
+		if (state.openslide_) {
+			require( plane_index == 0, "Plane index is out of range" );
+			require( level_index < state.openslide_->plane().level_count, "Level index is out of range" );
+			bytes = &state.openslide_->icc_profile();
+		} else {
+			const auto &plane = get_plane( state, plane_index );
+			require( level_index < plane.ladder.size(), "Level index is out of range" );
+			if (plane.pixel_type == priml::LevelPixelType::Rgb8 || plane.pixel_type == priml::LevelPixelType::Rgb16)
+				bytes = level_icc_profile( state.pyramid_, state.pyramid_.levels[plane.ladder[level_index]] );
+		}
+		*size = bytes ? bytes->size() : 0;
+		*profile = *size ? bytes->data() : nullptr;
+	} );
+}
+
+
 pyra_status pyra_get_property_count ( pyra_wsi *wsi, uint32_t *count, pyra_error *error )
 {
 	return api_call( error, [&] {
@@ -896,14 +929,23 @@ pyra_status pyra_get_image_layout ( pyra_wsi *wsi, const pyra_image_request *req
 }
 
 
-pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
-	const pyra_image_buffer *destination, pyra_error *error )
+pyra_status pyra_get_image_with_color_info ( pyra_wsi *wsi, const pyra_image_request *request,
+	const pyra_image_buffer *destination, pyra_image_color_info *color, pyra_error *error )
 {
 	return api_call( error, [&] {
 		require( wsi && destination && destination->struct_size >= sizeof( *destination ) &&
 			destination->data, "Invalid slide or destination buffer" );
 		auto guard = std::scoped_lock( wsi->context_->mutex_ );
 		const auto layout = image_layout( *wsi, request );
+		if (color) {
+			require( color->struct_size >= sizeof( *color ), "Invalid image color information structure" );
+			require( !color->coverage || color->coverage_capacity_bytes >= size_t( layout.width ) * layout.height,
+				"Coverage buffer is too small", PYRA_BUFFER_TOO_SMALL );
+			color->icc_profile = nullptr;
+			color->icc_profile_size = 0;
+			color->max_sample_value = 0;
+			color->premultiplied = 0;
+		}
 		require( destination->pixel_format == layout.pixel_format, "Destination format must match the plane format" );
 		require( destination->row_stride_bytes >= layout.row_stride_bytes, "Destination row stride is too small" );
 		const auto rows_before_last = size_t( layout.height - 1 );
@@ -916,10 +958,18 @@ pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
 		state.last_use_ = ++wsi->context_->clock_;
 		++wsi->context_->renders_;
 		if (state.openslide_) {
-			const auto *pixels = state.openslide_->render( *request, layout );
+			const auto &profile = state.openslide_->icc_profile();
+			const auto *pixels = state.openslide_->render( *request, layout,
+				color && !profile.empty() ? color->coverage : nullptr );
 			for (uint32_t row = 0; row < layout.height; ++row) {
 				auto *output = static_cast<unsigned char *>( destination->data ) + size_t( row ) * destination->row_stride_bytes;
 				std::memcpy( output, pixels + size_t( row ) * layout.row_stride_bytes, layout.row_stride_bytes );
+			}
+			if (color && !profile.empty()) {
+				color->icc_profile = profile.data();
+				color->icc_profile_size = profile.size();
+				color->max_sample_value = state.openslide_->plane().max_sample_value;
+				color->premultiplied = 1;
 			}
 			return;
 		}
@@ -931,6 +981,9 @@ pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
 			{ float( r.x_um ), float( r.y_um ) },
 			{ float( r.x_um + r.width_um ), float( r.y_um + r.height_um ) } };
 		const auto dimensions = priml::Dim2D<int>{ (int)layout.width, (int)layout.height };
+		auto coverage = priml::RenderCoverage( color ? color->coverage : nullptr, rectangle, dimensions );
+		auto *coverage_buffer = color && color->coverage && !state.pyramid_.icc_profiles.empty()
+			? &coverage : nullptr;
 		priml::visit_level_pixel_type( plane.pixel_type, [&] ( auto pixel ) {
 			using Pixel = decltype( pixel );
 			auto pixels = priml::Pwhl<Pixel>{};
@@ -947,7 +1000,8 @@ pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
 					static_cast<Pixel *>( destination->data ) );
 			try {
 				pixels = state.loader_->Generate<Pixel>( state.pyramid_, nullptr,
-					float( request->mpp ), rectangle, &dimensions, plane.plane, direct.p ? &direct : nullptr );
+					float( request->mpp ), rectangle, &dimensions, plane.plane, direct.p ? &direct : nullptr,
+					coverage_buffer );
 			} catch (...) {
 // Worker exceptions are joined and rethrown by DecodePool. Clear unfinished
 // states and their pools so a subsequent request cannot wait on an abandoned tile.
@@ -970,11 +1024,28 @@ pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
 				std::memcpy( output, pixels.rowp( (int)row ), layout.row_stride_bytes );
 			}
 		} );
+		if (color && state.pyramid_.stats.last_render_level >= 0 &&
+			( layout.pixel_format == PYRA_PIXEL_RGB8 || layout.pixel_format == PYRA_PIXEL_RGB16 )) {
+			const auto &level = state.pyramid_.levels[state.pyramid_.stats.last_render_level];
+			if (const auto *profile = level_icc_profile( state.pyramid_, level )) {
+				color->icc_profile = profile->data();
+				color->icc_profile_size = profile->size();
+				color->max_sample_value = level.icc_sample_max > 0 ? level.icc_sample_max
+					: layout.pixel_format == PYRA_PIXEL_RGB8 ? 255 : 65535;
+			}
+		}
 		if (state.pyramid_.stats.incomplete_renders != before) {
 			++wsi->context_->incomplete_;
 			throw ApiFailure{ PYRA_INCOMPLETE, "Image contains missing tiles; available pixels were returned" };
 		}
 	} );
+}
+
+
+pyra_status pyra_get_image ( pyra_wsi *wsi, const pyra_image_request *request,
+	const pyra_image_buffer *destination, pyra_error *error )
+{
+	return pyra_get_image_with_color_info( wsi, request, destination, nullptr, error );
 }
 
 

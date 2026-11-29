@@ -2,10 +2,16 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "display_rgba.h"
+#include "cache_text.h"
 #include "pvue_cache.h"
+#include "synthetic_codecs.h"
+#include "view_compose.h"
+#include "view_entries.h"
+#include "view_frame.h"
+#include "view_nav.h"
 #include "web_server.h"
 #include "web_analyse.h"
+#include "web_recording.h"
 #include "web_assets.h"
 
 #include <httplib.h>
@@ -86,26 +92,6 @@ double parameter ( const httplib::Request &request, const char *name )
 }
 
 
-struct CodecName {
-	pyra_codec codec;
-	const char *name;
-	bool lossless;
-	bool lossy;
-};
-
-constexpr CodecName kCodecs[] = {
-	{ PYRA_CODEC_JPEG, "JPEG", false, true },
-	{ PYRA_CODEC_JPEG2000, "JPEG 2000", true, true },
-	{ PYRA_CODEC_HTJ2K, "HTJ2K", true, true },
-	{ PYRA_CODEC_JPEGXL, "JPEG XL", true, true },
-	{ PYRA_CODEC_JPEGXR, "JPEG XR", true, true },
-	{ PYRA_CODEC_LZW, "LZW", true, false },
-};
-
-// Tile edge selecting an untiled TIFF.
-constexpr auto kUntiledTile = 0u;
-
-
 // The codecs this build can write, with the layouts each suits (tiled pyramid,
 // untiled TIFF), and the synthetic-slide defaults and limits.
 std::string synthetic_json ()
@@ -113,9 +99,9 @@ std::string synthetic_json ()
 	auto defaults = pyra_synthetic_options{};
 	pyra_synthetic_options_init( &defaults );
 	auto codecs = std::string( "[" );
-	for (const auto &codec : kCodecs) {
+	for (const auto &codec : pvue::kSyntheticCodecs) {
 		const auto tiled = pyra_synthetic_can_encode( codec.codec, PYRA_SYNTHETIC_TILE_MIN ) != 0;
-		const auto untiled = pyra_synthetic_can_encode( codec.codec, kUntiledTile ) != 0;
+		const auto untiled = pyra_synthetic_can_encode( codec.codec, pvue::kSyntheticUntiledTile ) != 0;
 		if (!tiled && !untiled)
 			continue;
 		if (codecs.size() > 1) codecs += ',';
@@ -182,10 +168,16 @@ struct Slide {
 	std::string relative_;				// as the client named it
 	pyra_context_options options_{};	// its cache budgets, for /api/cache
 	std::vector<pyra_plane_info> planes_;
+	std::vector<pvue::PlaneDesc> display_planes_;
+	bool gallery_ = false;
+	pvue::Frame frame_;					// render scratch (pvue::render_plane), guarded by the session's mutex
 	std::string geometry_;				// pyra_get_geometry blob, made on first request
 // Raw tiles sent for this slide and their bytes, guarded by the session's mutex.
 	uint64_t tiles_served_ = 0;
 	uint64_t tile_bytes_served_ = 0;
+// The level of the last tile served or rendered, for a per-level cache's row
+// (pvue::level_use); -1 before any.
+	int32_t last_level_ = -1;
 	~Slide () {
 		if (wsi_)
 			pyra_close( wsi_, nullptr );
@@ -256,14 +248,6 @@ struct PublicOrigin {
 constexpr auto kSessionCookie = std::string_view( "pyra_sid" );
 constexpr auto kAccessCookie = std::string_view( "pyra_access" );
 constexpr auto kRemoteWriteRefused = "Network clients cannot write here; start the server with --allow-remote-write";
-
-
-std::string rgba_pixels ( const std::vector<unsigned char> &source, const pyra_image_layout &layout, double range )
-{
-	auto result = std::string( size_t( layout.width ) * layout.height * 4, '\0' );
-	pvue::display_rgba( source.data(), layout, range, reinterpret_cast<unsigned char *>( result.data() ) );
-	return result;
-}
 
 
 void assign_bytes ( void *user, const void *data, size_t size )
@@ -380,6 +364,9 @@ public:
 		http_.Get( "/viewer.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::js.data(), assets::js.size(), "text/javascript; charset=utf-8" );
 		} );
+		http_.Get( "/viewer_replay.js", [] ( const auto &, auto &response ) {
+			response.set_content( assets::replay_js.data(), assets::replay_js.size(), "text/javascript; charset=utf-8" );
+		} );
 		http_.Get( "/pvue_view.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::pvue_js.data(), assets::pvue_js.size(), "text/javascript; charset=utf-8" );
 		} );
@@ -457,6 +444,18 @@ public:
 			analyse( request, response, session ); } ) );
 		http_.Get( "/api/analyse", api( Access::Read, [this] ( const Request &, Response &response, BrowserSession & ) {
 			json( response, analyser_.status_json() ); } ) );
+		http_.Post( "/api/recording/check", api( Access::Read, [] ( const Request &request, Response &response,
+			BrowserSession &session ) {
+			const auto lock = std::scoped_lock( session.mutex_ );
+			if (!session.slide_) { fail( response, 409, "Open an image first" ); return; }
+			if (request.has_param( "generation" ) && integer( request, "generation", UINT64_MAX ) != session.generation_) {
+				fail( response, 409, "Image changed; check the recording against the current image" );
+				return;
+			}
+			json( response, recording_check_json( session.slide_->wsi_, request.body ) );
+		} ) );
+		http_.Post( "/api/recording/report", api( Access::Read, [] ( const Request &request, Response &response,
+			BrowserSession & ) { json( response, replay_report_json( request ) ); } ) );
 	}
 
 	// The page, carrying the browser's session token. A browser without a live
@@ -605,6 +604,13 @@ public:
 			",\"saved\":" + ( saved ? "true" : "false" ) + ",\"save_error\":" + json_string( save_error ) + "}" );
 	}
 
+	// Pvue's navigation limits (view_nav.h) for the page's Pvue.nav.
+	static std::string nav_json () {
+		return std::format( "{{\"zoom_step\":{},\"zoom_step_min\":{},\"zoom_step_max\":{},\"zoom_in_limit\":{},"
+			"\"zoom_out_limit\":{},\"wheel_max_notches\":{},\"key_pan\":{}}}", pvue::kZoomStepDefault, pvue::kZoomStepMin,
+			pvue::kZoomStepMax, pvue::kZoomInLimit, pvue::kZoomOutLimit, pvue::kWheelMaxNotches, pvue::kKeyPanFraction );
+	}
+
 	void state ( const httplib::Request &request, httplib::Response &response ) const {
 		auto defaults = pyra_context_options{};
 		pyra_context_options_init( &defaults );
@@ -613,11 +619,12 @@ public:
 		pyra_get_backend_info( PYRA_BACKEND_OPENSLIDE, &backend, nullptr );
 		json( response, "{\"root\":" + json_string( utf8( root() ) ) +
 			",\"initial_image\":" + json_string( options_.initial_image ) +
-			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"local\":{},\"remote_write\":{} }}",
+			std::format( ",\"icc\":{}", pvue::kIccSupported ) +
+			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"cache_max_mib\":{},\"render_delay_ms\":{},\"colour_channel\":{},\"nav\":{},\"local\":{},\"remote_write\":{} }}",
 				kMaxRenderEdge, kOverviewEdge, backend.available != 0, defaults.compressed_cache_bytes / kBytesPerMiB,
 				defaults.decoded_cache_bytes / kBytesPerMiB, defaults.decode_threads, synthetic_json(), analyser_.capabilities_json(),
 				PYRA_WEB_WITH_CLIENT != 0, kClientCacheMiB, kClientCacheMiB, kClientCacheMaxMiB, kServerDecodedCacheMiB, options_.view_halo_percent, kViewHaloMaxPercent,
-				local( request ), may_write( request ) ) );
+				kCacheMaxMiB, kRenderDelayMs, json_string( kColourChannel ), nav_json(), local( request ), may_write( request ) ) );
 	}
 
 	// Starts writing a synthetic slide into a folder beneath the root; progress
@@ -635,7 +642,7 @@ public:
 		options.width = uint32_t( integer( request, "width", PYRA_SYNTHETIC_EDGE_MAX ) );
 		options.height = uint32_t( integer( request, "height", PYRA_SYNTHETIC_EDGE_MAX ) );
 		options.tile_edge = uint32_t( integer( request, "tile", PYRA_SYNTHETIC_TILE_MAX ) );
-		const auto untiled = options.tile_edge == kUntiledTile;
+		const auto untiled = options.tile_edge == pvue::kSyntheticUntiledTile;
 		if (dicom && untiled)
 			throw std::invalid_argument( "DICOM needs a tile size; tile 0 writes an untiled TIFF" );
 		const auto target = directory / synthetic_file_name( request.get_param_value( "name" ), format, untiled );
@@ -748,12 +755,12 @@ public:
 		options.max_image_pixels = uint64_t( kMaxRenderEdge ) * kMaxRenderEdge;
 		if (request.has_param( "backend" )) options.backend = uint32_t( integer( request, "backend", PYRA_BACKEND_OPENSLIDE ) );
 		if (options.backend == PYRA_BACKEND_NATIVE && request.has_param( "tbf_mib" ))
-			options.compressed_cache_bytes = integer( request, "tbf_mib", 1048576 ) * kBytesPerMiB;
+			options.compressed_cache_bytes = integer( request, "tbf_mib", kCacheMaxMiB ) * kBytesPerMiB;
 // The native reader only sends stored tiles: no decoded cache unless asked.
 // OpenSlide has none to send, so the server renders and keeps its default.
 		if (options.backend == PYRA_BACKEND_NATIVE)
 			options.decoded_cache_bytes = uint64_t( kServerDecodedCacheMiB ) * kBytesPerMiB;
-		if (request.has_param( "pbf_mib" )) options.decoded_cache_bytes = integer( request, "pbf_mib", 1048576 ) * kBytesPerMiB;
+		if (request.has_param( "pbf_mib" )) options.decoded_cache_bytes = integer( request, "pbf_mib", kCacheMaxMiB ) * kBytesPerMiB;
 		if (options.backend == PYRA_BACKEND_NATIVE && request.has_param( "threads" ))
 			options.decode_threads = uint32_t( integer( request, "threads", 256 ) );
 		if (options.backend == PYRA_BACKEND_NATIVE && request.has_param( "topology" ))
@@ -788,6 +795,7 @@ public:
 		}
 		if (count == 0) throw std::invalid_argument( "No image planes were found" );
 		auto properties = std::string( "[" );
+		auto default_plane = 0u;
 		if (pyra_get_property_count( next->wsi_, &count, &error ) != PYRA_OK)
 			throw std::runtime_error( error.message );
 		for (auto i = 0u; i < count; ++i) {
@@ -796,7 +804,13 @@ public:
 				throw std::runtime_error( error.message );
 			if (i) properties += ',';
 			properties += '[' + json_string( property.key ) + ',' + json_string( property.value ) + ']';
+			if (std::string_view( property.key ) == "pyra.default-plane-index")
+				std::from_chars( property.value, property.value + std::strlen( property.value ), default_plane );
 		}
+		auto reason = std::string{};
+		if (!pvue::slide_planes( next->wsi_, &next->display_planes_, &next->gallery_, &reason ))
+			throw std::runtime_error( reason );
+		const auto views = views_json( *next, default_plane );
 		const auto elapsed = std::chrono::duration<double, std::milli>( Clock::now() - start ).count();
 		session.slide_ = std::move( next );
 //
@@ -805,8 +819,25 @@ public:
 // keeps immutable geometry and tiles across sessions and restarts.
 		session.generation_ = ++next_generation_;
 		json( response, std::format( "{{\"generation\":{},\"open_ms\":{},\"planes\":", session.generation_, elapsed ) + planes +
-			"],\"properties\":" + properties + "]}" );
+			"],\"properties\":" + properties + "]," + views + "}" );
 		if (options_.log) options_.log( std::format( "Opened {} in {:.3f} ms", relative, elapsed ) );
+	}
+
+	// The plane list both viewers show (pvue::view_entries), for /api/open:
+	// "views":[{"key","plane","display","channel","z","z_is_index","label","z_label","icc_available"}]
+	// with the colour composites first, and "preferred_view", the key a first open selects.
+	static std::string views_json ( const Slide &slide, uint32_t default_plane ) {
+		const auto list = pvue::view_entries( slide.display_planes_, slide.gallery_, default_plane );
+		auto text = std::string( "\"views\":[" );
+		for (const auto &entry : list.entries) {
+			if (&entry != &list.entries.front()) text += ',';
+			text += "{\"key\":" + json_string( entry.key ) + std::format( ",\"plane\":{},\"display\":{},\"z\":{},\"z_is_index\":{}",
+				entry.reference, entry.display, entry.z, entry.z_is_index ) + ",\"channel\":" + json_string( entry.channel ) +
+				std::format( ",\"icc_available\":{}", entry.icc_available ) +
+				",\"label\":" + json_string( entry.label ) + ",\"z_label\":" +
+				json_string( pvue::z_label( entry.z, entry.z_is_index ) ) + '}';
+		}
+		return text + "],\"preferred_view\":" + json_string( list.entries.at( list.preferred ).key );
 	}
 
 	// The open slide's reader caches: bytes in use against the budgets it was
@@ -816,6 +847,9 @@ public:
 	// the native reader's cache layout, PYRA_CACHE_*; null where the backend does not
 	// say; pvue::cache_use). "hits" and "misses" are the cache's tile lookups
 	// since the slide was opened, absent where the backend does not count them.
+	// "level" is a per-level cache's share at the level of the last tile served or
+	// rendered ({"index","synthetic","compressed_tiles","decoded_tiles",
+	// "decoded_slots"}; pvue::level_use), null in Arena topology and for OpenSlide.
 	// "bypassed" counts tiles sent past a compressed cache too small to hold
 	// them. Never waits for
 	// a render: busy answers {"busy":true}. "tiles" counts, for the open slide, the
@@ -847,9 +881,14 @@ public:
 			: std::to_string( use.source_tile_reads );
 		const auto topology = options.backend == PYRA_BACKEND_NATIVE ? std::to_string( options.cache_topology )
 			: std::string( "null" );
+		auto level = pvue::LevelUse{};
+		const auto level_json = pvue::level_use( slide.wsi_, slide.last_level_, &level )
+			? std::format( "{{\"index\":{},\"synthetic\":{},\"compressed_tiles\":{},\"decoded_tiles\":{},\"decoded_slots\":{}}}",
+				level.level, level.synthetic, level.compressed_tiles, level.decoded_tiles, level.decoded_slots )
+			: std::string( "null" );
 		json( response, "{\"compressed\":" + compressed + ",\"decoded\":" +
 			usage( use.decoded_bytes, use.decoded_cap, use.decoded_tiles, use.decoded_hits, use.decoded_misses ) +
-			",\"topology\":" + topology +
+			",\"topology\":" + topology + ",\"level\":" + level_json +
 			std::format( ",\"tiles\":{{\"read\":{},\"served\":{},\"served_bytes\":{}}}}}",
 				read, slide.tiles_served_, slide.tile_bytes_served_ ) );
 	}
@@ -881,13 +920,14 @@ public:
 		if (integer( request, "generation", UINT64_MAX ) != session.generation_) {
 			fail( response, 409, "Image changed; discard the old view request" ); return;
 		}
-		const auto &slide = *session.slide_;
+		auto &slide = *session.slide_;
 		const auto plane_index = uint32_t( integer( request, "plane", slide.planes_.size() - 1 ) );
 		const auto &plane = slide.planes_[plane_index];
 		auto native = pyra_image_request{ sizeof( pyra_image_request ), plane_index, {}, 0 };
 		if (request.get_param_value( "overview" ) == "1") {
 			native.rectangle = plane.bounds;
-			native.mpp = std::max( plane.bounds.width_um, plane.bounds.height_um ) / kOverviewEdge;
+			native.mpp = pvue::overview_view( { plane.bounds.x_um, plane.bounds.y_um, plane.bounds.width_um,
+				plane.bounds.height_um, 0 } ).mpp;
 		} else {
 			native.rectangle = { parameter( request, "x" ), parameter( request, "y" ),
 				parameter( request, "width" ), parameter( request, "height" ) };
@@ -904,24 +944,35 @@ public:
 			throw std::invalid_argument( error.message );
 		if (layout.width > kMaxRenderEdge || layout.height > kMaxRenderEdge)
 			throw std::invalid_argument( "Raster exceeds the viewer limit" );
-		auto pixels = std::vector<unsigned char>( layout.capacity_bytes );
-		const auto buffer = pyra_image_buffer{ sizeof( pyra_image_buffer ), layout.pixel_format,
-			pixels.data(), pixels.size(), layout.row_stride_bytes };
+		const auto display = request.get_param_value( "display" );
+		const auto composite = display == "true" || display == "1";
+		const auto recipe = composite ? pvue::display_recipe( slide.display_planes_, slide.gallery_, plane_index )
+			: pvue::DisplayRecipe{ pvue::DisplayKind::None, { plane_index } };
+		if (composite && !recipe.composite())
+			throw std::invalid_argument( "The requested plane has no RGB composite" );
+// Keep one-plane scratch with the session. A composite's larger buffers live for this request.
+		auto colour_frame = pvue::Frame{};
+		auto &pixels = composite ? colour_frame : slide.frame_;
+		const auto view = pvue::ViewRect{ rect.x_um, rect.y_um, rect.width_um, rect.height_um, native.mpp };
+		auto reason = std::string{};
 		const auto start = Clock::now();
-		const auto status = pyra_get_image( slide.wsi_, &native, &buffer, &error );
+		const auto status = pvue::render_display( slide.wsi_, recipe, view, &pixels, &reason,
+			request.get_param_value( "icc" ) == "1" );
 		const auto elapsed = std::chrono::duration<double, std::milli>( Clock::now() - start ).count();
-		if (status != PYRA_OK && status != PYRA_INCOMPLETE) { fail( response, 400, error.message ); return; }
-		response.set_header( "X-Pyra-Width", std::to_string( layout.width ) );
-		response.set_header( "X-Pyra-Height", std::to_string( layout.height ) );
+		if (status != PYRA_OK && status != PYRA_INCOMPLETE) { fail( response, 400, reason ); return; }
+		if (auto level = pvue::LevelUse{}; pvue::level_use( slide.wsi_, -1, &level ) && level.level >= 0)
+			slide.last_level_ = level.level;
+		response.set_header( "X-Pyra-Width", std::to_string( pixels.width ) );
+		response.set_header( "X-Pyra-Height", std::to_string( pixels.height ) );
 		response.set_header( "X-Pyra-Render-Ms", std::format( "{:.4f}", elapsed ) );
 		response.set_header( "X-Pyra-Incomplete", status == PYRA_INCOMPLETE ? "1" : "0" );
-		auto frame = rgba_pixels( pixels, layout, plane.max_sample_value );
+		auto frame = std::string( reinterpret_cast<const char *>( pixels.rgba.data() ), pixels.rgba.size() );
 		const auto encoding = request.get_param_value( "encoding" );
 		if (!encoding.empty() && encoding != "raw" && encoding != "htj2k")
 			throw std::invalid_argument( "Encoding must be raw or htj2k" );
 		if (encoding == "htj2k" && pyra_codec_can_encode( PYRA_CODEC_HTJ2K )) {
 			const auto encode_start = Clock::now();
-			frame = lossless_htj2k( frame, layout.width, layout.height );
+			frame = lossless_htj2k( frame, pixels.width, pixels.height );
 			response.set_header( "X-Pyra-Encode-Ms", std::format( "{:.4f}",
 				std::chrono::duration<double, std::milli>( Clock::now() - encode_start ).count() ) );
 			response.set_header( "X-Pyra-Encoding", "htj2k" );
@@ -1050,6 +1101,7 @@ public:
 			return;
 		}
 		immutable( response );
+		slide->last_level_ = int32_t( level );
 		++slide->tiles_served_;
 		slide->tile_bytes_served_ += bytes.size();
 		response.set_content( std::move( bytes ), "application/octet-stream" );

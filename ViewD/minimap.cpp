@@ -4,6 +4,8 @@
 
 #include "minimap.h"
 
+#include "view_nav.h"
+
 #include <QEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -13,15 +15,15 @@
 
 namespace pyra::test {
 
+// Pvue's minimap mapping (view_nav.h), as ViewW's page.
 MinimapMapping make_minimap_mapping ( const QRectF &bounds, const QRectF &available )
 {
 	if (bounds.isEmpty() || available.isEmpty())
 		return {};
-	const auto scale = std::min( available.width() / bounds.width(),
-		available.height() / bounds.height() );
-	const auto size = QSizeF( bounds.width() * scale, bounds.height() * scale );
-	return { bounds, QRectF( available.center() - QPointF( size.width() / 2,
-		size.height() / 2 ), size ), scale };
+	const auto box = pyra::pvue::minimap_box( bounds.width(), bounds.height(), available.width(), available.height() );
+	if (!box.valid())
+		return {};
+	return { bounds, QRectF( available.x() + box.x, available.y() + box.y, box.width, box.height ), box.scale };
 }
 
 
@@ -29,10 +31,12 @@ QPointF MinimapMapping::metric_at ( QPointF position ) const
 {
 	if (!valid())
 		return {};
-	return { std::clamp( bounds.left() + ( position.x() - image.left() ) / scale,
-		bounds.left(), bounds.right() ),
-		std::clamp( bounds.top() + ( position.y() - image.top() ) / scale,
-			bounds.top(), bounds.bottom() ) };
+	const auto box = pyra::pvue::MinimapBox{ image.x(), image.y(), image.width(), image.height(), scale };
+	auto x = 0.0;
+	auto y = 0.0;
+	pyra::pvue::minimap_metric( box, { bounds.x(), bounds.y(), bounds.width(), bounds.height(), 1 },
+		position.x(), position.y(), &x, &y );
+	return { x, y };
 }
 
 

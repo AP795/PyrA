@@ -9,13 +9,24 @@
 # through the public C API only; Core's internal headers supply the composition
 # rule (compose_rgb_from_channels), header-only.
 
-add_library(pyra_pvue STATIC view_compose.cpp view_compose.h slide_report.cpp slide_report.h display_rgba.h
-	pvue_http.h)
+add_library(pyra_pvue STATIC view_compose.cpp view_compose.h view_frame.cpp view_frame.h cache_text.cpp cache_text.h
+	view_entries.cpp view_entries.h view_nav.cpp view_nav.h recording.cpp recording.h slide_report.cpp slide_report.h
+	display_rgba.h pvue_http.h pvue_view.h synthetic_codecs.h)
 target_compile_features(pyra_pvue PUBLIC cxx_std_20)
 target_link_libraries(pyra_pvue PUBLIC Pyra::pyra)
 target_include_directories(pyra_pvue PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 	PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(pyra_pvue PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_COMPILE_DEFINITIONS>)
+if(PYRA_PVUE_WITH_ICC)
+	set(pvue_skcms "${PROJECT_SOURCE_DIR}/Deps/libjxl/third_party/skcms")
+	target_sources(pyra_pvue PRIVATE display_icc.cpp display_icc.h "${pvue_skcms}/skcms.cc")
+	target_include_directories(pyra_pvue SYSTEM PRIVATE "${pvue_skcms}")
+	target_compile_definitions(pyra_pvue PUBLIC PYRA_PVUE_WITH_ICC=1)
+	target_link_libraries(pyra_pvue PRIVATE Threads::Threads)
+	if(NOT EMSCRIPTEN AND NOT ((PYRA_WINDOWS_SDK OR PYRA_LINUX_SDK) AND PYR_WITH_JXL))
+		pyra_install_dependency_notices("${pyra_notice_destination}" skcms)
+	endif()
+endif()
 set_target_properties(pyra_pvue PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
 	target_compile_options(pyra_pvue PRIVATE /W4 /permissive- /utf-8)
@@ -27,10 +38,18 @@ if(EMSCRIPTEN)
 	add_subdirectory(wasm)
 elseif(BUILD_TESTING)
 	add_executable(pyra_pvue_test tests/view_compose_test.cpp tests/render_display_test.cpp
-		tests/slide_report_test.cpp)
+		tests/slide_report_test.cpp tests/view_frame_test.cpp
+		tests/cache_text_test.cpp tests/view_entries_test.cpp tests/view_nav_test.cpp
+		tests/recording_test.cpp tests/vectors.h)
 	target_link_libraries(pyra_pvue_test PRIVATE pyra_pvue)
+	if(PYRA_PVUE_WITH_ICC)
+		target_sources(pyra_pvue_test PRIVATE tests/display_icc_test.cpp)
+		target_include_directories(pyra_pvue_test SYSTEM PRIVATE "${pvue_skcms}")
+	endif()
+	target_compile_options(pyra_pvue_test PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 	target_include_directories(pyra_pvue_test PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_INCLUDE_DIRECTORIES>)
-	target_compile_definitions(pyra_pvue_test PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_COMPILE_DEFINITIONS>)
+	target_compile_definitions(pyra_pvue_test PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_COMPILE_DEFINITIONS>
+		PYRA_PVUE_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
 	add_test(NAME pyra_pvue COMMAND pyra_pvue_test "${PYRA_TEST_OUTPUT_DIRECTORY}")
 	set_tests_properties(pyra_pvue PROPERTIES FIXTURES_REQUIRED pyra_wsi_fixture TIMEOUT 120)
 	if(WIN32)

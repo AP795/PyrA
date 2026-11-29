@@ -9,10 +9,12 @@
 #include <QWidget>
 
 class QLabel;
-class QProgressBar;
 
 namespace pyra::test {
 
+// The open slide's caches as ViewW's Caches panel shows them (Pvue's
+// cache_text): a TBF row and a PBF row, plus, in per-level topology, the level
+// of the last view render (level_text).
 class CacheUsageWidget : public QWidget {
 	Q_OBJECT
 public:
@@ -20,10 +22,9 @@ public:
 	void set_usage ( const CacheUsage &usage );
 
 private:
-	QLabel *tbf_text_ = nullptr;
-	QLabel *pbf_text_ = nullptr;
-	QProgressBar *tbf_bar_ = nullptr;
-	QProgressBar *pbf_bar_ = nullptr;
+	QLabel *tbf_ = nullptr;
+	QLabel *pbf_ = nullptr;
+	QLabel *level_ = nullptr;
 };
 
 } // namespace pyra::test

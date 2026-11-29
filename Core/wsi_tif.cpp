@@ -209,7 +209,7 @@ bool WsiTifLoader::Open ( Ppyr &pyramid )
 // while the current directory is still IFD 0.
 	TIFFSetDirectory( tif, 0 );
 	ReadTiffProperties( tif, pyramid );
-	ReadTiffIccProfile( tif, pyramid );
+	ReadTiffIccProfile( tif, pyramid, true );
 
 
 	auto pending = std::vector<PendingTifLevel>{};
@@ -280,6 +280,11 @@ bool WsiTifLoader::Open ( Ppyr &pyramid )
 
 		auto level = Level{};
 		apply_ptf_tags_local( ptf_tags, &level );
+		level.icc_profile_id = ReadTiffIccProfile( tif, pyramid );
+		auto bits = uint16_t{};
+		if (TIFFGetFieldDefaulted( tif, TIFFTAG_BITSPERSAMPLE, &bits ) && bits > 0 && bits <= 16)
+			level.icc_sample_max = ( 1u << bits ) - 1;
+		level.tile_codec = codec;
 		if (compression == COMPRESSION_JPEG) {
 			auto length = uint32_t{};
 			void *tables = nullptr;
@@ -333,8 +338,18 @@ bool WsiTifLoader::Open ( Ppyr &pyramid )
 		} );
 
 	pyramid.levels.reserve( pending.size() );
-	for (auto &entry : pending)
+	for (auto &entry : pending) {
+		auto &level = entry.level;
+		if (!level.icc_profile_id) {
+			const auto base = std::find_if( pyramid.levels.begin(), pyramid.levels.end(),
+				[&level] ( const Level &other ) { return other.plane == level.plane; } );
+			if (base != pyramid.levels.end() && base->metric < level.metric)
+				level.icc_profile_id = base->icc_profile_id;
+		}
+		if (level.tile_codec == ImgCodec::Jxl)
+			level.icc_profile_id = 0;
 		pyramid.levels.push_back( std::move( entry.level ) );
+	}
 
 	if (!pyramid.levels.empty() && !pyramid.levels[0].tiles.empty()) {
 //

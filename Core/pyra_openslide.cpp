@@ -145,6 +145,12 @@ public:
 		plane_.native_mpp = plane_.source_mpp_x > 0 ? plane_.source_mpp_x : 1;
 		plane_.bounds = { 0, 0, width_ * plane_.native_mpp, height_ * plane_.native_mpp };
 		plane_.max_sample_value = 255;
+		const auto icc_size = openslide_get_icc_profile_size( slide_.get() );
+		if (icc_size > 0 && uint64_t( icc_size ) <= priml::kMaxIccProfileBytes) {
+			icc_profile_.resize( size_t( icc_size ) );
+			openslide_read_icc_profile( slide_.get(), icc_profile_.data() );
+			properties_.emplace_back( "pyra.icc-size", std::to_string( icc_size ) );
+		}
 		require( std::isfinite( plane_.bounds.width_um ) && std::isfinite( plane_.bounds.height_um ),
 			"OpenSlide metric bounds overflow", PYRA_LIMIT_EXCEEDED );
 		for (auto names = openslide_get_property_names( slide_.get() ); names && *names; ++names) {
@@ -170,13 +176,14 @@ public:
 
 	const pyra_plane_info &plane () const override { return plane_; }
 	const std::vector<std::pair<std::string, std::string>> &properties () const override { return properties_; }
+	const std::vector<uint8_t> &icc_profile () const override { return icc_profile_; }
 	const unsigned char *render ( const pyra_image_request &request,
-		const pyra_image_layout &layout ) override;
+		const pyra_image_layout &layout, uint8_t *coverage ) override;
 
 private:
 	unsigned char *output ( size_t bytes );
 	void read_band ( const Band &band, int32_t level, double downsample, const SampleAxis &xs,
-		const SampleAxis &ys, size_t stride, unsigned char *output, Scratch &scratch );
+		const SampleAxis &ys, size_t stride, unsigned char *output, Scratch &scratch, uint8_t *coverage );
 
 	Slide slide_;
 	priml::DecodePool &pool_;
@@ -185,6 +192,7 @@ private:
 	int64_t height_ = 0;
 	pyra_plane_info plane_{};
 	std::vector<std::pair<std::string, std::string>> properties_;
+	std::vector<uint8_t> icc_profile_;
 	std::vector<int64_t> band_rows_;
 // Render scratch, reused across calls (renders are serialised by the context
 // mutex): one per worker, and the output, never value-initialised - every
@@ -286,7 +294,7 @@ unsigned char *Reader::output ( size_t bytes )
 
 
 const unsigned char *Reader::render ( const pyra_image_request &request,
-	const pyra_image_layout &layout )
+	const pyra_image_layout &layout, uint8_t *coverage )
 {
 	check_slide( slide_.get() );
 	const auto level = openslide_get_best_level_for_downsample( slide_.get(), request.mpp / plane_.native_mpp );
@@ -301,6 +309,8 @@ const unsigned char *Reader::render ( const pyra_image_request &request,
 		"OpenSlide returned an invalid level", PYRA_IO_ERROR );
 	auto *output = this->output( layout.capacity_bytes );
 	clear_uncovered( output, layout, xs, ys );
+	if (coverage)
+		std::fill_n( coverage, size_t( layout.width ) * layout.height, uint8_t{} );
 	const auto bands = row_bands( ys, downsample, band_rows_[size_t( level )] );
 	const auto workers = (unsigned)std::min<size_t>( threads_, bands.size() );
 	if (workers == 0)
@@ -316,7 +326,7 @@ const unsigned char *Reader::render ( const pyra_image_request &request,
 		for (auto index = next.fetch_add( 1 ); index < bands.size() && !failed.load();
 			index = next.fetch_add( 1 )) {
 			try {
-				read_band( bands[index], level, downsample, xs, ys, layout.row_stride_bytes, output, scratch );
+				read_band( bands[index], level, downsample, xs, ys, layout.row_stride_bytes, output, scratch, coverage );
 			} catch (...) {
 				failed.store( true );
 				throw;
@@ -330,7 +340,7 @@ const unsigned char *Reader::render ( const pyra_image_request &request,
 // Read one band's source rows block by block and sample them into its output
 // rows.
 void Reader::read_band ( const Band &band, int32_t level, double downsample, const SampleAxis &xs,
-	const SampleAxis &ys, size_t stride, unsigned char *output, Scratch &scratch )
+	const SampleAxis &ys, size_t stride, unsigned char *output, Scratch &scratch, uint8_t *coverage )
 {
 	const auto origin_y = int64_t( std::floor( ys.centres_[band.first] / downsample ) * downsample );
 	const auto height = int64_t( std::floor( ( ys.centres_[band.end - 1] - origin_y ) / downsample ) ) + 1;
@@ -363,6 +373,11 @@ void Reader::read_band ( const Band &band, int32_t level, double downsample, con
 			} else {
 				for (size_t i = 0; i < count; ++i, destination += 3)
 					store_rgb( line[columns[i]], destination );
+			}
+			if (coverage) {
+				auto *alpha = coverage + size_t( row ) * ( stride / 3 ) + x;
+				for (size_t i = 0; i < count; ++i)
+					alpha[i] = uint8_t( line[columns[i]] >> 24 );
 			}
 		}
 		x = x_end;

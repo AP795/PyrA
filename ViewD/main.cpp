@@ -49,6 +49,8 @@ int main ( int argc, char **argv )
 	if (settings) {
 		window.set_view_halo_percent( settings->view_halo_percent() );
 		window.set_slide_report_enabled( settings->slide_report() );
+		window.set_zoom_step( settings->zoom_step() );
+		window.set_apply_icc( settings->apply_icc() );
 		window.set_reader_options( settings->reader_options() );
 	}
 	window.show();
@@ -63,6 +65,8 @@ int main ( int argc, char **argv )
 			settings->session_saved( window.session_for_exit() );
 			settings->set_view_halo_percent( window.view_halo_percent() );
 			settings->set_slide_report( window.slide_report_enabled() );
+			settings->set_zoom_step( window.zoom_step() );
+			settings->set_apply_icc( window.apply_icc() );
 			settings->set_reader_options( window.reader_options() );
 			auto error = QString{};
 			if (!settings->save_status( &error ))

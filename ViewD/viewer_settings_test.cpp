@@ -228,6 +228,18 @@ void test_viewer_settings_slide_report_round_trip ()
 }
 
 
+void test_viewer_settings_icc_round_trip ()
+{
+	auto directory = QTemporaryDir{};
+	auto settings = pyra::test::ViewerSettings( directory.path() );
+	require( settings.load().isEmpty() && !settings.apply_icc(), "ICC was enabled on first start" );
+	settings.set_apply_icc( true );
+	require( settings.save_status(), "ICC setting save failed" );
+	auto restarted = pyra::test::ViewerSettings( directory.path() );
+	require( restarted.load().isEmpty() && restarted.apply_icc(), "The ICC setting did not survive restart" );
+}
+
+
 void test_viewer_settings_cache_round_trip ()
 {
 	auto directory = QTemporaryDir{};
@@ -428,6 +440,7 @@ int main ( int argc, char **argv )
 	run( "test_viewer_settings_status_write_failure_has_context", test_viewer_settings_status_write_failure_has_context );
 	run( "test_viewer_settings_view_halo_round_trip", test_viewer_settings_view_halo_round_trip );
 	run( "test_viewer_settings_slide_report_round_trip", test_viewer_settings_slide_report_round_trip );
+	run( "test_viewer_settings_icc_round_trip", test_viewer_settings_icc_round_trip );
 	run( "test_viewer_settings_cache_round_trip", test_viewer_settings_cache_round_trip );
 	run( "test_viewer_settings_invalid_cache_is_reported", test_viewer_settings_invalid_cache_is_reported );
 	run( "test_viewer_settings_invalid_view_halo_is_reported", test_viewer_settings_invalid_view_halo_is_reported );

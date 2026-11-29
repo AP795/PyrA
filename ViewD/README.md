@@ -16,7 +16,16 @@ channel/Z selector. Switching Z preserves the view position and zoom.
 ZYP stacks expose every stored focal plane and initially select the central
 one. Their uncalibrated positions are labelled as plane numbers, without µm.
 The viewer renders through Pvue (`../Pvue/`), the display path ViewW shares, so
-both viewers show the same pixels. A slide with channels named R, G and B
+both viewers show the same pixels, and it navigates, lists planes, reports
+caches and checks recordings by Pvue's rules, so they behave alike (see
+[Pvue/README.md](../Pvue/README.md#one-viewer-behaviour-two-viewers)).
+Navigation counts device pixels: 1:1 shows one source pixel per physical pixel
+at any display scaling. The centre stays on the slide. **+**, **−** and a wheel
+notch zoom by the zoom step (Settings, 1.25 by default; `zoom-step` in the
+status file). Where no frame covers the view yet, the minimap's overview is
+drawn under it, and past 1:1 the pixels are shown unsmoothed. The status bar
+shows the position under the pointer in µm, the zoom against 1:1 and the
+resolution. A slide with channels named R, G and B
 lists a **Colour (R, G, B)** entry per focal plane first (Pvue's
 `display_composites`), selected on open; the Z slider steps through them, and
 every channel stays listed for single-channel inspection.
@@ -73,19 +82,15 @@ The outline updates immediately, while image rendering uses the existing
 coalesced worker path. The final release position retains fractional metric
 coordinates.
 
-Immediately below the minimap, blue TBF and green PBF bars show occupied slots
-divided by currently allocated slots, with counts and a percentage. Arena mode
-covers the whole pyramid; Level mode shows and labels the actual level used by
-the last main-view render, including native fallback selection. Minimap rendering
-does not replace that selection. A full bar means all currently allocated slots
-are occupied; the pool can still grow within its configured memory budget.
-The display refreshes after open, overview, viewport rendering and replay, using
-statistics collected on the render worker. No image, no selected level,
-unallocated pools, synthetic levels (which have no tile-cache pool), disabled PBF,
-and unavailable OpenSlide occupancy are labeled explicitly.
-For OpenSlide, the PBF label shows the configured decoded-tile cache capacity
-and states that occupancy is unavailable. Normal rendering/replay skips the
-native-only slot query, avoiding caught unsupported-operation exceptions.
+Immediately below the minimap, the TBF and PBF rows give the web viewer's
+Caches panel figures (Pvue's `cache_text`): the MiB in use of the budget, the
+tiles held, how full, and the hit ratio since the open, with the average tile
+and the lookups in the tooltip; "off" for a zero budget, "—" where the backend
+does not say (OpenSlide's TBF). In the Per level cache type a third row gives the
+level used by the last main-view render: the TBF tiles held there and the PBF
+slots used of those allocated ("awaiting first render" before one; a synthetic
+level has no tile cache). The rows refresh after open, overview, viewport
+rendering and replay, from statistics collected on the render worker.
 Every Open initializes fresh TBF/PBF caches, including reopening the same file.
 Pyramid opening and the initial overview/view may immediately populate them;
 compatible recorded positions are retained independently of cache contents.
@@ -140,10 +145,11 @@ in the PyrA build are available.
 
 ## TIFF images and IPX file-sets
 
-Ordinary TIFF images open as a gallery. Put them in a directory, then either
-run `pyra_make_gallery <directory> [--mpp X]` or, in the browser viewer, open
-the directory in **Open image** and press **Make gallery**; then open the
-`.glr` manifest it wrote. The Qt viewer opens existing `.glr` files. A legacy
+Ordinary TIFF images open as a gallery. Put them in a directory, then run
+`pyra_make_gallery <directory> [--mpp X]`, or use **Make gallery…** in either
+viewer: in the Qt viewer under **Open WSI**'s menu (choose the folder; when no
+image states its pixel size it asks for one, then offers to open the gallery),
+in the browser viewer in **Open image**. Then open the `.glr` manifest it wrote. A legacy
 IPX file-set (`.ipx` with `.imd` records) becomes a gallery the same way.
 
 ## Synthetic z-stacks
@@ -162,8 +168,10 @@ percentages the positive tumour nuclei, the tumour area and the lymphocyte
 share of stromal nuclei. See `pyra_make_synthetic` in
 [docs/c-api.md](../docs/c-api.md).
 - **Qt viewer:** writes to the path you give (asking before replacing a file), defaulting to
-  `synthetic_cells.ptf` in the image directory. The progress bar in the status
-  bar tracks the write.
+  `synthetic_cells.ptf` in the image directory, as **PTF** or, in a build with
+  DCMTK, **DICOM (.dcm)** (not for an untiled image). The progress bar in the
+  status bar tracks the write. Both viewers offer the same codecs per format
+  (Pvue's `synthetic_codecs.h`).
 - **Browser viewer:** writes into the folder the **Open image** dialog last
   showed. It refuses an existing name and shows tile progress in the dialog,
   where **Cancel** stops the write.

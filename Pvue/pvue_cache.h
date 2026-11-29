@@ -37,6 +37,20 @@ struct CacheUse {
 	uint64_t decoded_tiles = 0;
 };
 
+// The caches as `stats` (pyra_context_get_stats) describe them, against the
+// budgets the slide was opened with. A backend that counts no lookups
+// (OpenSlide) does not say what its compressed cache holds either: its bytes are
+// PYRA_STAT_UNAVAILABLE, not the empty pool the statistics report.
+inline CacheUse cache_use_of ( const pyra_context_stats &stats, uint64_t compressed_cap, uint64_t decoded_cap )
+{
+	const auto counted = stats.compressed_cache_hits != PYRA_STAT_UNAVAILABLE;
+	return { counted ? stats.compressed_cache_used_bytes : PYRA_STAT_UNAVAILABLE, compressed_cap,
+		stats.compressed_cache_bypasses, stats.compressed_cache_hits, stats.compressed_cache_misses,
+		stats.decoded_cache_used_bytes, decoded_cap, stats.decoded_cache_hits, stats.decoded_cache_misses,
+		stats.source_tile_reads, stats.compressed_cache_tiles, stats.decoded_cache_tiles };
+}
+
+
 // The caches of `context`, which holds the one open slide: the bytes holding a
 // tile (pyra_context_stats *_used_bytes) - a compressed tile at its own size, a
 // decoded one in its slot - exact in either topology. Tiles of levels a server synthesized are held outside the caches
@@ -47,9 +61,7 @@ inline bool cache_use ( pyra_context *context, uint64_t compressed_cap, uint64_t
 	stats.struct_size = sizeof( stats );
 	if (pyra_context_get_stats( context, &stats, nullptr ) != PYRA_OK)
 		return false;
-	*use = { stats.compressed_cache_used_bytes, compressed_cap, stats.compressed_cache_bypasses, stats.compressed_cache_hits,
-		stats.compressed_cache_misses, stats.decoded_cache_used_bytes, decoded_cap, stats.decoded_cache_hits,
-		stats.decoded_cache_misses, stats.source_tile_reads, stats.compressed_cache_tiles, stats.decoded_cache_tiles };
+	*use = cache_use_of( stats, compressed_cap, decoded_cap );
 	return true;
 }
 

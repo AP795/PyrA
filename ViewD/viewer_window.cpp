@@ -10,6 +10,8 @@
 #include "open_wsi_dialog.h"
 #include "settings_dialog.h"
 #include "test_fixture.h"
+#include "view_entries.h"
+#include "view_nav.h"
 #include "viewer_settings.h"
 #include "viewport.h"
 
@@ -24,10 +26,12 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -35,6 +39,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -56,6 +61,8 @@ namespace {
 
 // Resolution of the generation progress bar.
 constexpr auto kGenerateProgressSteps = 1000;
+// The longest gallery manifest path pyra_make_gallery returns here.
+constexpr auto kGalleryPathCapacity = 4096;
 // The slide report's caches: the reader context's two.
 const auto kReportCaches = std::vector<std::string>{ "TBF (compressed)", "PBF (decoded)" };
 
@@ -85,6 +92,11 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 			tr( "Requires PYRA_WITH_OPENSLIDE=ON" ) );
 		connect( action, &QAction::triggered, this, [this, backend] { open_dialog( backend ); } );
 	}
+	open_menu->addSeparator();
+	make_gallery_ = open_menu->addAction( tr( "Make gallery…" ) );
+	make_gallery_->setToolTip( tr( "Lay a folder of TIFF images (or an IPX file-set) out as one gallery slide (.glr), "
+		"as the web viewer's Make gallery" ) );
+	connect( make_gallery_, &QAction::triggered, this, &ViewerWindow::make_gallery );
 	open_->setMenu( open_menu );
 	if (auto *button = qobject_cast<QToolButton *>( toolbar->widgetForAction( open_ ) )) {
 		button->setPopupMode( QToolButton::MenuButtonPopup );
@@ -124,7 +136,7 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 // The gear of the web viewer's Settings button, as text (U+2699, text presentation).
 	settings_ = toolbar->addAction( QString( QChar( 0x2699 ) ) + QChar( 0xFE0E ) );
 	settings_->setObjectName( QStringLiteral( "settings" ) );
-	settings_->setToolTip( tr( "Settings: cache sizes and type, cache resets, slide report" ) );
+	settings_->setToolTip( tr( "Settings" ) );
 	clock_.start();
 	auto *dock = new QDockWidget( tr( "Inspector / performance" ), this );
 	auto *splitter = new QSplitter( Qt::Vertical, dock );
@@ -185,7 +197,11 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	connect( &thread_, &QThread::finished, worker_, &QObject::deleteLater );
 	thread_.start();
 	connect( &debounce_, &QTimer::timeout, this, &ViewerWindow::schedule_render );
+	connect( viewport_, &Viewport::pointer_moved, this, [this] ( QPointF metric ) {
+		position_readout_->setText( QString::fromStdString( pyra::pvue::position_text( metric.x(), metric.y() ) ) );
+	} );
 	connect( viewport_, &Viewport::view_changed, this, [this] {
+		update_readouts();
 		minimap_->set_view( viewport_->view_rect() );
 		report_action();
 		if (!debounce_.isActive())
@@ -228,8 +244,68 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	connect( record_, &QAction::triggered, this, &ViewerWindow::record );
 	connect( stop_, &QAction::triggered, this, &ViewerWindow::stop );
 	connect( replay_, &QAction::triggered, this, &ViewerWindow::replay );
+// The web viewer's readouts (Pvue's view_nav.h): zoom against 1:1, resolution
+// and the position under the pointer.
+	zoom_readout_ = new QLabel( this );
+	zoom_readout_->setObjectName( QStringLiteral( "zoomReadout" ) );
+	position_readout_ = new QLabel( this );
+	position_readout_->setObjectName( QStringLiteral( "positionReadout" ) );
+	statusBar()->addPermanentWidget( position_readout_ );
+	statusBar()->addPermanentWidget( zoom_readout_ );
 	statusBar()->showMessage( tr( "Open a slide. Drag to pan; wheel to zoom; F to fit; 1 for native size." ) );
 	update_controls();
+}
+
+
+void ViewerWindow::update_readouts ()
+{
+	const auto index = planes_->currentIndex();
+	if (index < 0 || std::size_t( index ) >= plane_info_.size()) {
+		zoom_readout_->clear();
+		return;
+	}
+	const auto mpp = viewport_->mpp();
+	zoom_readout_->setText( QString::fromStdString( pyra::pvue::zoom_text( plane_info_[index].native_mpp, mpp ) +
+		" · " + pyra::pvue::resolution_text( mpp ) ) );
+}
+
+
+// Writes a gallery manifest for a folder of TIFF images (pyra_make_gallery), as
+// the web viewer's Make gallery: when no image states its pixel size, it asks
+// for one; then offers to open the gallery.
+void ViewerWindow::make_gallery ()
+{
+	const auto folder = QFileDialog::getExistingDirectory( this, tr( "Make gallery" ), image_directory_ );
+	if (folder.isEmpty())
+		return;
+	auto mpp = 0.0;
+	for (;;) {
+		char manifest[kGalleryPathCapacity] = {};
+		auto error = pyra_error{};
+		if (pyra_make_gallery( QDir::toNativeSeparators( folder ).toUtf8().constData(), mpp, manifest, sizeof( manifest ),
+			&error ) == PYRA_OK)
+		{
+			const auto path = QString::fromUtf8( manifest );
+			report_message( tr( "Gallery written: %1" ).arg( path ) );
+			if (QMessageBox::question( this, tr( "Make gallery" ), tr( "Open %1?" ).arg( path ) ) == QMessageBox::Yes)
+				open( path, reader_options_ );
+			return;
+		}
+		const auto message = QString::fromUtf8( error.message );
+		if (mpp == 0 && message.contains( QRegularExpression( QStringLiteral( "pixel size|microns per pixel" ),
+			QRegularExpression::CaseInsensitiveOption ) ))
+		{
+			auto ok = false;
+			mpp = QInputDialog::getDouble( this, tr( "Make gallery" ),
+				tr( "No image states its pixel size. Microns per pixel:" ), 1.0, PYRA_SYNTHETIC_MPP_MIN,
+				PYRA_SYNTHETIC_MPP_MAX, 4, &ok );
+			if (ok)
+				continue;
+			return;
+		}
+		QMessageBox::warning( this, tr( "Make gallery" ), message );
+		return;
+	}
 }
 
 
@@ -253,6 +329,27 @@ int ViewerWindow::view_halo_percent () const
 void ViewerWindow::set_view_halo_percent ( int percent )
 {
 	halo_->setValue( percent );
+}
+
+
+double ViewerWindow::zoom_step () const
+{
+	return viewport_->zoom_step();
+}
+
+
+void ViewerWindow::set_zoom_step ( double step )
+{
+	viewport_->set_zoom_step( step );
+}
+
+
+void ViewerWindow::set_apply_icc ( bool enabled )
+{
+	if (apply_icc_ == enabled)
+		return;
+	apply_icc_ = enabled;
+	QMetaObject::invokeMethod( worker_, [engine = evaluator_, enabled] { engine->set_apply_icc( enabled ); } );
 }
 
 
@@ -285,9 +382,11 @@ ViewerSession ViewerWindow::session_for_exit ()
 
 void ViewerWindow::update_controls ()
 {
+	settings_->setEnabled( !replaying_ && !closing_ );
 	const auto ready = !closing_ && !plane_info_.empty() && !opening_ && !replaying_ && !stopping_;
 	open_->setEnabled( !closing_ && !opening_ && !recording_ && !replaying_ && !stopping_ );
 	generate_->setEnabled( !closing_ && !generating_ && !recording_ && !replaying_ && !stopping_ );
+	make_gallery_->setEnabled( !closing_ && !opening_ && !recording_ && !replaying_ && !stopping_ );
 	fit_->setEnabled( ready );
 	native_->setEnabled( ready );
 	planes_->setEnabled( ready );
@@ -315,8 +414,7 @@ void ViewerWindow::update_z_slider ( int index )
 	const auto blocker = QSignalBlocker( z_slider_ );
 	z_slider_->setRange( 0, int( z_planes_.size() ) - 1 );
 	z_slider_->setValue( int( std::find( z_planes_.begin(), z_planes_.end(), index ) - z_planes_.begin() ) );
-	const auto label = plane_info_[index].z_is_index ? tr( "Z plane %1" ).arg( selected.zlevel + 1 ) :
-		tr( "Z %1 µm" ).arg( selected.zlevel );
+	const auto label = QString::fromStdString( pyra::pvue::z_label( selected.zlevel, plane_info_[index].z_is_index ) );
 	z_label_->setText( label );
 	z_slider_->setAccessibleDescription( label );
 	z_slider_->setToolTip( label );
@@ -359,6 +457,7 @@ void ViewerWindow::select_plane ( int index, bool preserve_view )
 					overview.error = tr( "Incomplete minimap overview." );
 			}
 			minimap_->set_overview( overview.image, overview.error );
+			viewport_->set_overview( overview.image );
 			if (!overview.error.isEmpty()) {
 				qWarning().noquote() << "Minimap:" << overview.error;
 				metadata_->appendPlainText( tr( "Minimap: %1" ).arg( overview.error ) );
@@ -395,6 +494,7 @@ void ViewerWindow::generate_dialog ()
 		return;
 	}
 	auto options = dialog.options();
+	const auto dicom = dialog.dicom();
 // An untiled TIFF is not a slide PyrA opens directly (it goes through a gallery).
 	const auto open_result = !dialog.untiled();
 	generating_ = true;
@@ -405,7 +505,7 @@ void ViewerWindow::generate_dialog ()
 	update_controls();
 	if (generator_.joinable())
 		generator_.join();
-	generator_ = std::jthread( [this, path, options, open_result] () mutable {
+	generator_ = std::jthread( [this, path, options, open_result, dicom] () mutable {
 		options.progress_user = this;
 		options.progress = [] ( void *user, uint64_t done, uint64_t total ) -> int {
 			auto *window = static_cast<ViewerWindow *>( user );
@@ -418,7 +518,8 @@ void ViewerWindow::generate_dialog ()
 			return window->generation_cancel_.load() ? 0 : 1;
 		};
 		auto error = pyra_error{};
-		const auto status = pyra_make_synthetic( &options, path.toUtf8().constData(), &error );
+		const auto write = dicom ? pyra_make_synthetic_dicom : pyra_make_synthetic;
+		const auto status = write( &options, path.toUtf8().constData(), &error );
 		const auto message = status == PYRA_OK ? QString{} : QString::fromUtf8( error.message );
 		QMetaObject::invokeMethod( this, [this, path, message, open_result] {
 			generation_finished( path, message, open_result );
@@ -548,12 +649,12 @@ std::optional<RenderRequest> ViewerWindow::current_view () const
 	const auto index = planes_->currentIndex();
 	if (index < 0 || std::size_t( index ) >= plane_info_.size())
 		return std::nullopt;
-	auto output = viewport_->size();
-	if (output.width() > kMaxRenderEdge || output.height() > kMaxRenderEdge)
-		output.scale( kMaxRenderEdge, kMaxRenderEdge, Qt::KeepAspectRatio );
-	const auto mpp = viewport_->mpp() * std::max(
-		double( viewport_->width() ) / output.width(), double( viewport_->height() ) / output.height() );
-	return RenderRequest{ viewport_->view_rect(), mpp, plane_info_[index].plane };
+// The viewport's mpp is per device pixel; a view wider than the limit renders
+// coarser, as ViewW's page does.
+	const auto dpr = viewport_->devicePixelRatioF();
+	const auto scale = std::max( { 1.0, viewport_->width() * dpr / kMaxRenderEdge,
+		viewport_->height() * dpr / kMaxRenderEdge } );
+	return RenderRequest{ viewport_->view_rect(), viewport_->mpp() * scale, plane_info_[index].plane };
 }
 
 
@@ -640,11 +741,19 @@ void ViewerWindow::finish_report ( double t_ms, bool wait )
 void ViewerWindow::settings_dialog ()
 {
 	const auto slide_open = !plane_info_.empty() && !opening_ && !last_loaded_image_.isEmpty();
-	auto dialog = SettingsDialog( reader_options_, slide_report_enabled_, slide_open, this );
+	const auto plane_index = planes_->currentIndex();
+	const auto icc_available = slide_open && plane_index >= 0 && size_t( plane_index ) < plane_info_.size() &&
+		plane_info_[plane_index].icc_available;
+	auto dialog = SettingsDialog( reader_options_, slide_report_enabled_, slide_open, zoom_step(), this,
+		apply_icc_, icc_available );
 	if (dialog.exec() != QDialog::Accepted)
 		return;
 	const auto choice = dialog.choice();
+	const auto next_icc = choice.apply_icc.value_or( apply_icc_ );
+	const auto icc_changed = apply_icc_ != next_icc;
+	set_apply_icc( next_icc );
 	slide_report_enabled_ = choice.slide_report;
+	set_zoom_step( choice.zoom_step );
 	const auto &next = choice.options;
 	const auto resized = next.compressed_cache_bytes != reader_options_.compressed_cache_bytes ||
 		next.decoded_cache_bytes != reader_options_.decoded_cache_bytes ||
@@ -657,6 +766,8 @@ void ViewerWindow::settings_dialog ()
 			open( last_loaded_image_, reader_options_, {}, true );
 		return;
 	}
+	if (icc_changed && slide_open)
+		select_plane( planes_->currentIndex(), true );
 	clear_caches( choice.resets );
 }
 

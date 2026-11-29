@@ -290,19 +290,23 @@ void ReadTiffProperties ( TIFF *tif, Ppyr &pyramid )
 }
 
 
-void ReadTiffIccProfile ( TIFF *tif, Ppyr &pyramid )
+uint32_t ReadTiffIccProfile ( TIFF *tif, Ppyr &pyramid, bool record )
 {
 	uint32_t length = 0;
 	const void *data = nullptr;
 	if (!TIFFGetField( tif, TIFFTAG_ICCPROFILE, &length, &data ) ||
 		!data || length == 0)
 	{
-		return;
+		return 0;
 	}
 
 	const auto *bytes = static_cast<const uint8_t *>( data );
-	pyramid.icc_profile.assign( bytes, bytes + length );
-	record_icc_properties( pyramid );
+	const auto id = intern_icc_profile( pyramid, bytes, length );
+	if (id && record) {
+		pyramid.icc_profile = pyramid.icc_profiles[id - 1];
+		record_icc_properties( pyramid );
+	}
+	return id;
 }
 
 

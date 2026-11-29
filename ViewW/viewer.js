@@ -19,6 +19,8 @@ const kImageStorageKey = 'pyra.openedImage';
 // The cache settings this browser chose (Settings dialog): sizes and type of the
 // server's and the browser client's caches.
 const kCacheSettingsKey = 'pyra.cacheSettings';
+const kIccSettingKey = 'pyra.applyIcc';
+let applyIcc = false;
 // pyra_clear_cache's cache flags (PYRA_CACHE_COMPRESSED, PYRA_CACHE_DECODED).
 const kClearCompressed = 1;
 const kClearDecoded = 2;
@@ -34,10 +36,9 @@ const kSideDefaultPx = 360;
 const kSideMinPx = 240;
 const kSideMaxShare = 0.6;
 const kSideKeyStepPx = 16;
-// Views are rendered at most this often while navigating, not after it stops.
-const kRenderDelayMs = 35;
-// The plane list's name for a slide's R, G and B channels shown in colour.
-const kColourChannel = 'Colour (R, G, B)';
+// Views are rendered at most every config.render_delay_ms while navigating, not
+// after it stops; config.colour_channel names a slide's R, G and B channels
+// shown in colour (Pvue/pvue_view.h, through /api/state).
 
 // The slide report (Pvue.SlideReport): how long the user waited for the display
 // after an action, and each cache's hit ratio and peak, kept for the open slide.
@@ -62,13 +63,7 @@ function reportEnabled() {
 }
 
 // The shown frame is complete and covers the view.
-function frameCovers(frame, view) {
-	const shown = frame?.complete && frame.request;
-	return Boolean(shown) && shown.epoch === view.epoch && shown.generation === view.generation &&
-		shown.plane === view.plane && Boolean(shown.display) === Boolean(view.display) && shown.mpp === view.mpp &&
-		shown.x <= view.x && shown.y <= view.y && shown.x + shown.width >= view.x + view.width &&
-		shown.y + shown.height >= view.y + view.height;
-}
+function frameCovers(frame, view) { return Pvue.coversView(frame, view); }
 
 function reportShown() {
 	if (state.plane) report.shown(frameCovers(state.frame, viewRequest()), performance.now());
@@ -120,19 +115,23 @@ function showPendingReport() {
 	if (pending?.text) showReport(pending.text, `The slide was closed with the page, ${new Date(pending.closed).toLocaleString()}.`);
 }
 const state = {
-	config: null, image: null, views: [], plane: null, zPlanes: [], preferColour: false, generation: 0, epoch: 0,
+	config: null, image: null, views: [], plane: null, zPlanes: [], generation: 0, epoch: 0,
 	x: 0, y: 0, mpp: 1, frame: null, inflight: null, overview: null, halo: 0,
 	busy: false, opening: false, generating: false, analysing: false, openOptions: null, notice: null,
-	pendingOpen: null, pendingOverview: null, pendingRender: null,
+	pendingOpen: null, pendingOverview: null, pendingRender: null, nextViewId: 0, overscanFailedMpp: null,
 	drag: null, miniDrag: false, folder: '', folderRequest: 0, timer: null
 };
 
 function status(message) { $('status').textContent = message; }
 
 function updateControls() {
+	const replaying = Boolean(viewHooks.busy?.());
 	for (const id of ['plane', 'z-slider', 'fit', 'native', 'zoom-in', 'zoom-out'])
-		$(id).disabled = state.opening || !state.image;
+		$(id).disabled = state.opening || replaying || !state.image;
+	for (const id of ['browse', 'welcome-open', 'settings'])
+		$(id).disabled = replaying;
 	updateAnalyseButton();
+	viewHooks.controls?.();
 }
 
 function isDicom(path) { return /\.dcm$/i.test(path || ''); }
@@ -160,7 +159,8 @@ function updateAnalyseButton() {
 
 // After a reload the same channel and focal plane, if the slide still has it.
 function matchingPlane(planes, previous) {
-	return previous ? planes.find(plane => plane.channel === previous.channel && plane.z === previous.z) ?? null : null;
+	return previous ? planes.find(plane => plane.channel === previous.channel && plane.z === previous.z &&
+		Boolean(plane.display) === Boolean(previous.display)) ?? null : null;
 }
 
 async function api(path, options = {}) {
@@ -184,8 +184,8 @@ function selectedPlane() { return state.views.find(view => view.key === $('plane
 
 function updateLabels() {
 	if (!state.plane) return;
-	$('zoom-label').textContent = `${(state.plane.mpp / state.mpp * 100).toFixed(1)}%`;
-	$('resolution').textContent = `${state.mpp.toPrecision(4)} µm/px`;
+	$('zoom-label').textContent = Pvue.zoomText(state.plane.mpp, state.mpp);
+	$('resolution').textContent = Pvue.resolutionText(state.mpp);
 }
 
 function viewRequest() {
@@ -193,7 +193,8 @@ function viewRequest() {
 	const scale = Math.max(1, width / state.config.max_edge, height / state.config.max_edge);
 	return {
 		epoch: state.epoch, generation: state.generation,
-		plane: state.plane.index, display: Boolean(state.plane.display), x: state.x - width * state.mpp / 2,
+		plane: state.plane.index, display: Boolean(state.plane.display), icc: iccEnabled(state.plane),
+		x: state.x - width * state.mpp / 2,
 		y: state.y - height * state.mpp / 2, width: width * state.mpp,
 		height: height * state.mpp, mpp: state.mpp * scale
 	};
@@ -283,6 +284,7 @@ function setupSidePanel() {
 // A new halo applies at once: frames of another halo no longer serve (servesView).
 function haloChanged() {
 	state.halo = haloPercent($('halo').value);
+	state.overscanFailedMpp = null;
 	$('halo').value = state.halo;
 	try { globalThis.localStorage?.setItem(kHaloStorageKey, String(state.halo)); } catch (_) { /* Storage blocked. */ }
 	if (state.plane) changed();
@@ -321,7 +323,10 @@ function restoreImage(options) {
 }
 
 // The view plus its halo band, capped per axis at the raster edge limit.
-function haloRequest(view) { return Pvue.haloRequest(view, state.halo, state.config.max_edge); }
+function haloRequest(view) {
+	return state.overscanFailedMpp === view.mpp ? {...view, halo: state.halo}
+		: Pvue.haloRequest(view, state.halo, state.config.max_edge);
+}
 
 // The shown complete frame or the request in flight already serves the view.
 function needsRender(view) { return Pvue.needsRender(state.frame, state.inflight, view, state.halo); }
@@ -333,29 +338,50 @@ function cancelRenderTimer() {
 
 function changed() {
 	updateLabels();
-	if (state.plane && !state.opening) report.action(frameCovers(state.frame, viewRequest()), performance.now());
+	if (state.plane && !state.opening && !viewHooks.busy?.())
+		report.action(frameCovers(state.frame, viewRequest()), performance.now());
 	draw();
 	if (!state.plane || state.timer !== null || !needsRender(viewRequest())) return;
+	if (viewHooks.busy?.()) return;
 	state.timer = setTimeout(() => {
 		state.timer = null;
-		if (!state.plane || state.opening) return;
+		if (!state.plane || state.opening || viewHooks.busy?.()) return;
 		const view = viewRequest();
 		if (!needsRender(view)) return;
-		const request = haloRequest(view);
-		state.inflight = request;
-		if (client?.usable(request)) { client.send(request); return; }
-		if (client?.decodes(request)) { client.send(request, 'server'); return; }
-		state.pendingRender = request;
-		pump();
-	}, kRenderDelayMs);
+		dispatchView(haloRequest(view));
+	}, state.config.render_delay_ms);
 }
 
-// Browser rendering (Pvue, pvue_worker.js): the worker holds a WebAssembly copy
-// of PyrA's reader, fetches the stored tiles a view needs and renders it here,
-// composing a slide's R, G and B channels from their own tiles. The server's
-// /api/render remains the path when the build has no client, before it is
-// ready, and for a plane whose codec the client lacks; it renders one plane,
-// never the colour composite.
+// What Record / Replay (viewer_replay.js) hooks into: each view request sent,
+// each view frame shown (complete or not) or failed, each open, and whether it
+// holds the renderer (navigation then renders nothing).
+const viewHooks = {sent: null, shown: null, failed: null, beforeOpen: null, opened: null, controls: null,
+	busy: null, escape: null};
+
+// Sends a view request on its way: the browser client renders it, or decodes the
+// server's frame of it, or the server renders it. Returns who renders it.
+function dispatchView(request) {
+	request.viewId = ++state.nextViewId;
+	state.inflight = request;
+	state.pendingRender = null;
+	viewHooks.sent?.(request);
+	if (client?.usable(request)) { client.send(request); return 'browser'; }
+	serverView(request);
+	return 'server';
+}
+
+function serverView(request, direct = false) {
+	if (!direct && client?.decodes(request)) { client.send(request, 'server'); return; }
+	state.pendingRender = request;
+	pump();
+}
+
+function activeView(request) {
+	return request.epoch === state.epoch && request.viewId === state.inflight?.viewId;
+}
+
+// The WASM reader renders from stored tiles. /api/render handles the same view
+// when the worker is unavailable or lacks a codec.
 let client = null;
 
 // Cache usage, refreshed every kCacheRefreshMs while a slide is open and the page
@@ -371,40 +397,8 @@ function sentText(tiles) {
 	return tiles ? `${count(tiles.served)} tiles · ${mebibytes(tiles.served_bytes)}` : '—';
 }
 
-// A cache's hit ratio over its tile lookups since the slide was opened, rounded
-// down so that a cache that missed never shows 100%; null without lookups or
-// where the backend does not count them.
-function hitRatio(usage) {
-	const lookups = (usage?.hits ?? 0) + (usage?.misses ?? 0);
-	if (usage?.hits == null || !lookups) return null;
-	return `${(Math.floor(1000 * usage.hits / lookups) / 10).toFixed(1)}% hits`;
-}
-
-function cacheText(usage) {
-	if (!usage) return '—';
-	if (!usage.cap) return 'off';
-	const mib = bytes => (bytes / kBytesPerMiB).toFixed(bytes < 10 * kBytesPerMiB ? 1 : 0);
-	const ratio = hitRatio(usage);
-	const held = usage.held == null ? '' : ` · ${count(usage.held)} tiles`;
-	return `${mib(usage.bytes)} / ${mib(usage.cap)} MiB${held} · ${Math.round(100 * usage.bytes / usage.cap)}% full` +
-		(ratio ? ` · ${ratio}` : '');
-}
-
-// A cache's tooltip: the bytes per tile held and the lookups behind its hit
-// ratio. A compressed tile is stored at its own size, so its figure is the
-// tiles' average; a decoded tile takes a slot of the level's tile size.
-function cacheTitle(usage, compressed) {
-	if (!usage?.cap) return '';
-	const parts = [];
-	if (usage.held > 0) {
-		const kib = (usage.bytes / usage.held / 1024).toFixed(1);
-		parts.push(compressed ? `${count(usage.held)} tiles of ${kib} KiB on average, each stored at its own size.`
-			: `${count(usage.held)} tiles in slots of ${kib} KiB on average, a slot per decoded tile.`);
-	}
-	if (usage.hits != null) parts.push(`${count(usage.hits)} hits, ${count(usage.misses)} misses since the image was opened.`);
-	return parts.join(' ');
-}
-
+// Each row's text and tooltip are Pvue's (Pvue.cacheText, cacheTitle), the
+// words ViewD shows.
 // Why the browser rows hold no figures: no client, still starting, or failed.
 function clientCacheReason() {
 	if (!client) return 'no browser client';
@@ -419,14 +413,18 @@ function showCache(owner, usage) {
 	reportCache(owner, usage);
 	const empty = owner === 'client' && !usage?.compressed ? clientCacheReason() : '—';
 	const compressed = $(`cache-${owner}-compressed`);
-	const bypassed = usage?.compressed?.bypassed || 0;
-	compressed.textContent = usage?.compressed ? cacheText(usage.compressed) + (bypassed ? ` · ${bypassed} bypassed` : '') : empty;
-	compressed.classList.toggle('bypassed', bypassed > 0);
-	compressed.title = [cacheTitle(usage?.compressed, true), bypassed ? `${bypassed} tiles were sent past this cache: ` +
-		'no slot was free to hold them. Open the slide with a larger TBF.' : ''].filter(Boolean).join(' ');
+	compressed.textContent = usage?.compressed ? Pvue.cacheText(usage.compressed) : empty;
+	compressed.classList.toggle('bypassed', usage?.compressed?.bypassed > 0);
+	compressed.title = Pvue.cacheTitle(usage?.compressed, true);
 	const decoded = $(`cache-${owner}-decoded`);
-	decoded.textContent = usage?.decoded ? cacheText(usage.decoded) : empty;
-	decoded.title = cacheTitle(usage?.decoded, false);
+	decoded.textContent = usage?.decoded ? Pvue.cacheText(usage.decoded) : empty;
+	decoded.title = Pvue.cacheTitle(usage?.decoded, false);
+// A per-level cache adds its share at the level last used (Pvue.levelText).
+	const level = owner === 'server' && usage?.level ? {level: usage.level.index, synthetic: usage.level.synthetic,
+		compressedTiles: usage.level.compressed_tiles, decodedTiles: usage.level.decoded_tiles,
+		decodedSlots: usage.level.decoded_slots} : owner === 'client' ? usage?.level : null;
+	$(`cache-${owner}-level`).textContent = level ? Pvue.levelText(level) : '';
+	for (const id of [`cache-${owner}-level`, `cache-${owner}-level-name`]) $(id).hidden = !level;
 // The server's tile counts for the open image: read from the file, and sent.
 	if (owner === 'server') {
 		$('tiles-read').textContent = usage?.tiles?.read == null ? '—' : count(usage.tiles.read);
@@ -490,6 +488,9 @@ function currentBackend() {
 
 const settingId = (side, key) => `settings-${side}-${key}`;
 
+const iccAvailable = view => Boolean(state.config.icc && view?.icc_available);
+const iccEnabled = view => applyIcc && iccAvailable(view);
+
 // Fills the dialog with the settings in force. Server sizes other than the PBF,
 // its type and its resets are the native reader's; the browser column needs a
 // running client; resets need an open image.
@@ -504,6 +505,7 @@ function openSettings() {
 	for (const side of kCacheSides) {
 		for (const key of kCacheFields) $(settingId(side, key)).value = String(shown[side][key]);
 		for (const key of ['tbf', 'pbf']) {
+			$(settingId('server', key)).max = state.config.cache_max_mib;
 			$(settingId('browser', key)).max = state.config.client_cache_max_mib;
 			const reset = $(settingId(side, `reset-${key}`));
 			reset.checked = false;
@@ -521,6 +523,14 @@ function openSettings() {
 		$(settingId('browser', key)).title = clientRuns ? '' : clientCacheReason();
 	}
 	$('settings-report').checked = reportEnabled();
+	const icc = $('settings-icc');
+	const available = iccAvailable(state.plane) && !state.opening;
+	$('settings-icc-label').hidden = !state.config.icc;
+	icc.checked = available && applyIcc;
+	icc.disabled = !available || Boolean(viewHooks.busy?.());
+	$('settings-icc-label').title = available ? '' : 'The selected view has no usable ICC profile.';
+	Object.assign($('settings-zoom-step'), {min: state.config.nav.zoom_step_min, max: state.config.nav.zoom_step_max,
+		value: String(zoomStep())});
 	$('settings-note').textContent = state.image ? '' : 'No image is open: the settings apply to the next one.';
 	$('settings-error').textContent = '';
 	$('settings-dialog').showModal();
@@ -533,6 +543,11 @@ async function applySettings() {
 	const backend = currentBackend();
 	const before = {server: serverCacheOptions(backend), browser: browserCacheOptions()};
 	const defaults = cacheDefaults(backend);
+	const icc = $('settings-icc');
+	const canChangeIcc = iccAvailable(state.plane) && !state.opening && !icc.disabled;
+	const nextIcc = canChangeIcc ? icc.checked : applyIcc;
+	const iccChanged = applyIcc !== nextIcc;
+	applyIcc = nextIcc;
 	const settings = {};
 	for (const side of kCacheSides) {
 		settings[side] = {};
@@ -544,6 +559,8 @@ async function applySettings() {
 	try {
 		globalThis.localStorage?.setItem(kCacheSettingsKey, JSON.stringify(settings));
 		globalThis.localStorage?.setItem(kReportSettingKey, $('settings-report').checked ? '1' : '0');
+		if (canChangeIcc) globalThis.localStorage?.setItem(kIccSettingKey, applyIcc ? '1' : '0');
+		globalThis.localStorage?.setItem(kZoomStepStorageKey, String(navigation.zoomStep(Number($('settings-zoom-step').value))));
 	} catch (_) { /* Storage blocked. */ }
 	const after = {server: serverCacheOptions(backend, settings), browser: browserCacheOptions(settings)};
 	if (client) Object.assign(client.options, after.browser);
@@ -568,6 +585,7 @@ async function applySettings() {
 		reportReset('client', resets.browser);
 		if (resets.server || resets.browser) status('Caches reset; their hit counts restart.');
 	} catch (error) { status(`Caches not reset: ${error.message}`); }
+	if (iccChanged && state.plane && !state.opening) selectPlane(true);
 	await refreshCache();
 }
 
@@ -580,7 +598,8 @@ function makeClient() {
 			tile: '/api/raw-tile?generation={generation}&level={level}&tile={tile}', render: '/api/render'},
 		headers: {'X-Pyra-Session': token}, ...browserCacheOptions(),
 		threads: navigator.hardwareConcurrency || 1,
-		onOpened: clientOpened, onError: clientError, onFrame: frame => clientFrame(frame).catch(() => {}),
+		onError: clientError, onFrame: frame => clientFrame(frame).catch(error =>
+			clientError({request: frame.request, server: frame.server, message: error.message})),
 		onCache: usage => showCache('client', usage), onStarted: () => showCache('client', null),
 		onStartFailed: clientStartFailed, onClearFailed: reason => status(`Browser caches not reset: ${reason}`)});
 	client.start();
@@ -596,34 +615,45 @@ function startClient() {
 	makeClient()?.open(state.generation);
 }
 
-// The client's composites become the first entries of the plane list; the
-// colour view is selected unless the browser chose a plane meanwhile.
-function clientOpened(composites) {
-	if (!state.image) return;
-	const colour = composites.map(composite => {
-		const reference = state.image.planes[composite.reference];
-		return reference && {...reference, key: `display:${composite.reference}`, display: true, channel: kColourChannel};
-	}).filter(Boolean);
-	state.views = [...colour, ...state.image.planes];
-	fillPlaneList();
-	const choice = state.preferColour && (colour.find(view => view.z === state.plane?.z) || colour[0]);
-	state.preferColour = false;
-	$('plane').value = (choice || state.plane)?.key ?? $('plane').value;
-	selectPlane(true);
+function clientError(message) {
+	const request = message.request;
+	if (request && request.epoch !== state.epoch) return;
+	if (request?.lane === 'overview' || message.lane === 'overview') {
+		requestOverview(true);
+	} else if (request && activeView(request)) {
+		status(`Browser rendering unavailable (${message.message}); the server renders instead.`);
+		serverView(request, Boolean(message.server));
+	}
 }
 
-function clientError(message) {
-	state.inflight = null;
-	if (state.plane?.display && (message.display || message.plane < 0)) {
-		status(`Colour view unavailable (${message.message}); showing the plane.`);
-		$('plane').value = String(state.plane.index);
-		selectPlane(true);
+function presentView(bitmap, request, complete, renderer, width, height, renderMs, totalMs) {
+	const active = activeView(request);
+	if ((request.replay !== undefined && !active) || request.viewId < state.frame?.request.viewId) {
+		bitmap.close();
 		return;
 	}
-	status(`Browser rendering unavailable (${message.message}); the server renders instead.`);
-// The minimap's overview is asked again, now of the server, or it stays black.
-	if (message.lane === 'overview' || message.plane < 0) requestOverview();
-	changed();
+	if (active) state.inflight = null;
+	if (!complete && active && request.replay === undefined && request.halo > 0 &&
+		state.overscanFailedMpp !== request.mpp) {
+		const view = viewRequest();
+		if (view.mpp === request.mpp && (request.width > view.width || request.height > view.height)) {
+			bitmap.close();
+			state.overscanFailedMpp = view.mpp;
+			cancelRenderTimer();
+			dispatchView(haloRequest(view));
+			return;
+		}
+	}
+	state.frame?.bitmap.close();
+	state.frame = {bitmap, request, complete};
+	draw();
+	if (request.replay === undefined) reportShown();
+	viewHooks.shown?.(request, complete, renderer);
+	$('render-time').textContent = `${renderMs.toFixed(2)} ms (${renderer})`;
+	$('total-time').textContent = `${totalMs.toFixed(2)} ms`;
+	$('raster').textContent = `${width} × ${height}`;
+	status(complete ? state.notice || 'Ready · Drag to pan, scroll to zoom'
+		: 'Incomplete render: unavailable image areas are black.');
 }
 
 async function clientFrame(message) {
@@ -635,54 +665,66 @@ async function clientFrame(message) {
 		message.height), {colorSpaceConversion: 'none'});
 	if (request.epoch !== state.epoch || request.id < client.shown[request.lane]) { bitmap.close(); return; }
 	if (request.lane === 'overview') {
+		if (!message.complete) { bitmap.close(); requestOverview(true); return; }
 		state.overview?.close();
 		state.overview = bitmap;
 		draw();
 		return;
 	}
-	state.frame?.bitmap.close();
-	state.frame = {bitmap, request, complete: message.complete};
-	draw();
-	reportShown();
-	$('render-time').textContent = `${message.ms.toFixed(2)} ms (${message.server ? 'server' : 'browser'})`;
-	$('total-time').textContent = `${(performance.now() - request.started).toFixed(2)} ms`;
-	$('raster').textContent = `${message.width} × ${message.height}`;
-	status(message.complete ? state.notice || 'Ready · Drag to pan, scroll to zoom' : 'Loading tiles…');
+	presentView(bitmap, request, message.complete, message.server ? 'server' : 'browser', message.width,
+		message.height, message.ms, performance.now() - request.started);
+}
+
+// Navigation is Pvue's (Pvue.nav, the twin of view_nav.h, ViewD's too), with
+// the server's limits; sizes are the canvas's device pixels.
+let navigation = null;
+// The browser's wheel reports pixels; a notch is about this many (Chrome, Edge,
+// Firefox in pixel mode), a line mode a third of a notch per line.
+const kWheelPixelsPerNotch = 100;
+const kWheelLinesPerNotch = 3;
+const kZoomStepStorageKey = 'pyra.zoomStep';
+
+function zoomStep() {
+	let saved = null;
+	try { saved = globalThis.localStorage?.getItem(kZoomStepStorageKey) ?? null; } catch (_) { /* Storage blocked. */ }
+	return navigation.zoomStep(saved === null ? NaN : Number(saved));
+}
+
+function navView() { return {x: state.x, y: state.y, mpp: state.mpp}; }
+function setView(view) {
+	if (viewHooks.busy?.()) return;
+	Object.assign(state, {x: view.x, y: view.y, mpp: view.mpp});
+	changed();
 }
 
 function fit() {
 	if (!state.plane || state.opening) return;
-	const plane = state.plane;
-	state.x = plane.x + plane.width / 2;
-	state.y = plane.y + plane.height / 2;
-	state.mpp = Math.max(plane.width / canvas.width, plane.height / canvas.height);
-	changed();
+	setView(navigation.fit(state.plane, canvas.width, canvas.height));
 }
 
 function zoom(factor, cssX = canvas.clientWidth / 2, cssY = canvas.clientHeight / 2) {
 	if (!state.plane || state.opening) return;
 	const dx = (cssX - canvas.clientWidth / 2) * ratio();
 	const dy = (cssY - canvas.clientHeight / 2) * ratio();
-	const fitMpp = Math.max(state.plane.width / canvas.width, state.plane.height / canvas.height);
-	const next = Math.min(Math.max(state.mpp * factor, state.plane.mpp / 64), Math.max(fitMpp, state.plane.mpp) * 64);
-	state.x += dx * (state.mpp - next);
-	state.y += dy * (state.mpp - next);
-	state.mpp = next;
-	changed();
+	setView(navigation.zoom(navView(), state.plane, canvas.width, canvas.height, factor, dx, dy));
 }
+
+// `steps` zoom steps, positive zooming out.
+function zoomSteps(steps, cssX, cssY) { zoom(navigation.wheelFactor(zoomStep(), steps), cssX, cssY); }
 
 function nativeSize() {
 	if (!state.plane || state.opening) return;
-	state.mpp = state.plane.mpp;
-	changed();
+	setView(navigation.native(navView(), state.plane));
+}
+
+// The image dragged by (dx, dy) device pixels.
+function panBy(dx, dy) {
+	if (!state.plane) return;
+	setView(navigation.pan(navView(), state.plane, dx, dy));
 }
 
 function miniBox() {
-	if (!state.plane) return null;
-	const scale = Math.min(mini.width / state.plane.width, mini.height / state.plane.height);
-	const width = state.plane.width * scale;
-	const height = state.plane.height * scale;
-	return {x: (mini.width - width) / 2, y: (mini.height - height) / 2, width, height, scale};
+	return state.plane ? navigation.minimapBox(state.plane.width, state.plane.height, mini.width, mini.height) : null;
 }
 
 function drawMini() {
@@ -760,7 +802,7 @@ function updateZSlider() {
 	const slider = $('z-slider');
 	slider.max = state.zPlanes.length - 1;
 	slider.value = state.zPlanes.findIndex(plane => plane.key === state.plane.key);
-	const label = state.plane.z_is_index ? `Z plane ${state.plane.z + 1}` : `Z ${state.plane.z} µm`;
+	const label = state.plane.z_label;
 	$('z-position').textContent = label;
 	slider.setAttribute('aria-valuetext', label);
 	$('z-control').hidden = state.zPlanes.length < 2;
@@ -771,6 +813,7 @@ function selectPlane(preserveView = false) {
 	updateZSlider();
 	++state.epoch;
 	state.pendingRender = state.inflight = null;
+	state.overscanFailedMpp = null;
 	state.frame?.bitmap.close();
 	state.overview?.close();
 	state.frame = state.overview = null;
@@ -781,13 +824,18 @@ function selectPlane(preserveView = false) {
 
 // The minimap's overview: rendered by the browser client from the coarsest
 // tiles, the colour composite included; the server renders it otherwise.
-function requestOverview() {
+function requestOverview(direct = false) {
 	const plane = state.plane;
 	const request = {epoch: state.epoch, generation: state.generation, plane: plane.index, display: Boolean(plane.display),
-		x: plane.x, y: plane.y, width: plane.width, height: plane.height,
-		mpp: Math.max(plane.width, plane.height) / state.config.overview_edge};
-	if (client?.usable(request)) client.send(request, 'render', 'overview');
-	else state.pendingOverview = {generation: state.generation, plane: plane.index, overview: 1, epoch: state.epoch};
+		icc: iccEnabled(plane), ...Pvue.overviewRect(plane, state.config.overview_edge)};
+	if (!direct && client?.usable(request)) {
+		state.pendingOverview = null;
+		client.send(request, 'render', 'overview');
+	} else {
+		state.pendingOverview = {generation: request.generation, plane: request.plane, display: request.display, icc: request.icc,
+			overview: 1, epoch: request.epoch};
+		pump();
+	}
 }
 
 // The plane list: the colour composites first, then every plane.
@@ -795,23 +843,27 @@ function fillPlaneList() {
 	$('plane').replaceChildren(...state.views.map(plane => {
 		const option = document.createElement('option');
 		option.value = plane.key;
-		option.textContent = `${plane.channel || 'Default'} · ${plane.z_is_index ? `Z plane ${plane.z + 1}` : `Z ${plane.z} µm`}`;
+		option.textContent = plane.label;
 		return option;
 	}));
 }
 
 async function pixels(request) {
-	const params = new URLSearchParams(Object.entries(request).filter(([key]) => key !== 'epoch' && key !== 'halo'));
+	const {generation, plane, display, icc, overview, x, y, width, height, mpp} = request;
+	const params = new URLSearchParams({generation, plane, display: Boolean(display), icc: icc ? '1' : '0'});
+	if (overview) params.set('overview', overview);
+	else for (const [key, value] of Object.entries({x, y, width, height, mpp})) params.set(key, value);
 	const started = performance.now();
 	const response = await api(`/api/render?${params}`);
-	const width = Number(response.headers.get('X-Pyra-Width'));
-	const height = Number(response.headers.get('X-Pyra-Height'));
+	const rasterWidth = Number(response.headers.get('X-Pyra-Width'));
+	const rasterHeight = Number(response.headers.get('X-Pyra-Height'));
 	const bytes = await response.arrayBuffer();
-	if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
-		width > state.config.max_edge || height > state.config.max_edge || bytes.byteLength !== width * height * 4)
+	if (!Number.isInteger(rasterWidth) || !Number.isInteger(rasterHeight) || rasterWidth < 1 || rasterHeight < 1 ||
+		rasterWidth > state.config.max_edge || rasterHeight > state.config.max_edge || bytes.byteLength !== rasterWidth * rasterHeight * 4)
 		throw new Error('Server returned an invalid frame');
-	const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), width, height), {colorSpaceConversion: 'none'});
-	return {bitmap, width, height, started, bytes: bytes.byteLength,
+	const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), rasterWidth, rasterHeight),
+		{colorSpaceConversion: 'none'});
+	return {bitmap, width: rasterWidth, height: rasterHeight, started, bytes: bytes.byteLength,
 		nativeMs: Number(response.headers.get('X-Pyra-Render-Ms')),
 		incomplete: response.headers.get('X-Pyra-Incomplete') === '1'};
 }
@@ -820,20 +872,17 @@ async function doOpen(task) {
 	const response = await api('/api/open', {method: 'POST', body: new URLSearchParams(task.options)});
 	const image = await response.json();
 	if (task.epoch !== state.epoch) return;
-	for (const plane of image.planes) plane.key = String(plane.index);
+// Each list entry carries its plane's geometry (an entry's "plane" is the plane
+// it shows, a composite's R plane).
+	image.views = image.views.map(view => ({...image.planes[view.plane], ...view, index: view.plane}));
 	const previous = state.plane;
 	state.image = image;
-	state.views = [...image.planes];
+	state.views = image.views;
 	state.generation = image.generation;
 	startClient();
 	fillPlaneList();
-	const defaultIndex = Number(image.properties.find(([key]) => key === 'pyra.default-plane-index')?.[1] ?? 0);
-	const kept = task.reload ? matchingPlane(image.planes, previous?.display ? image.planes[previous.index] : previous) : null;
-// A first open shows the colour view when the client finds one; a reload keeps
-// the kind of view that was shown.
-	state.preferColour = task.reload ? Boolean(previous?.display) : true;
-	if (kept) $('plane').value = kept.key;
-	else if (image.planes.some(plane => plane.index === defaultIndex)) $('plane').value = String(defaultIndex);
+	const kept = task.reload ? matchingPlane(state.views, previous) : null;
+	$('plane').value = kept?.key ?? image.preferred_view;
 	state.openOptions = {...task.options};
 	rememberImage(state.openOptions);
 	if (closingReport) showReport(closingReport);
@@ -854,6 +903,7 @@ async function doOpen(task) {
 	state.opening = false;
 	updateControls();
 	selectPlane(Boolean(kept));
+	viewHooks.opened?.();
 }
 
 async function pump() {
@@ -873,20 +923,14 @@ async function pump() {
 // own rectangle, and a newer view is already scheduled if it no longer serves.
 			if (task.epoch !== state.epoch) frame.bitmap.close();
 			else if (kind === 'overview') {
-				state.overview?.close(); state.overview = frame.bitmap; draw();
-			} else {
-				state.frame?.bitmap.close();
-				state.frame = {bitmap: frame.bitmap, request: task, complete: !frame.incomplete};
-				draw();
-				reportShown();
-				$('render-time').textContent = `${frame.nativeMs.toFixed(2)} ms`;
-				$('total-time').textContent = `${(performance.now() - frame.started).toFixed(2)} ms`;
-				$('raster').textContent = `${frame.width} × ${frame.height}`;
-				status(frame.incomplete ? 'Incomplete render: unavailable image areas are black.' : state.notice || 'Ready · Drag to pan, scroll to zoom');
-			}
+				if (frame.incomplete) frame.bitmap.close();
+				else { state.overview?.close(); state.overview = frame.bitmap; draw(); }
+			} else presentView(frame.bitmap, task, !frame.incomplete, 'server', frame.width, frame.height,
+				frame.nativeMs, performance.now() - frame.started);
 		}
 	} catch (error) {
-		if (kind === 'view' && state.inflight === task) state.inflight = null;
+		if (kind === 'view' && activeView(task)) state.inflight = null;
+		if (kind === 'view') viewHooks.failed?.(task);
 		if (task.epoch === state.epoch) {
 			status(error.message);
 			if (kind === 'open') {
@@ -895,6 +939,7 @@ async function pump() {
 				$('open-error').textContent = error.message;
 				state.opening = false;
 				updateControls();
+				viewHooks.opened?.();
 				if (state.plane) changed();
 			}
 		}
@@ -907,7 +952,8 @@ async function pump() {
 }
 
 function requestOpen(backend = $('backend').value, restored = false) {
-	if (state.opening) return;
+	if (state.opening || viewHooks.busy?.()) return;
+	viewHooks.beforeOpen?.();
 	state.notice = null;
 	state.opening = true;
 	updateControls();
@@ -934,7 +980,8 @@ function afterReport(open) {
 // Reopens the current slide with the options it was opened with, keeping the
 // view and the plane: an analysis has added channels to it.
 function reloadImage(message) {
-	if (!state.openOptions || state.opening) return;
+	if (!state.openOptions || state.opening || viewHooks.busy?.()) return;
+	viewHooks.beforeOpen?.();
 	state.notice = message;
 	state.opening = true;
 	updateControls();
@@ -981,6 +1028,7 @@ async function showFolder(folder) {
 }
 
 function showOpen() {
+	if (viewHooks.busy?.()) return;
 	if (!state.config) return;
 	if (!$('open-dialog').open) $('open-dialog').showModal();
 	$('open-error').textContent = '';
@@ -1157,6 +1205,7 @@ function setGenerating(generating) {
 	$('generate').disabled = !writable() || (generating && !$('generate-dialog').open);
 	if (generating) updateGenerateQuality();
 	else updateGenerateFormat($('generate-codec').value);
+	viewHooks.controls?.();
 }
 
 function showGenerate() {
@@ -1240,6 +1289,7 @@ function setAnalysing(analysing) {
 	if (!analysing) $('analyse-mode-cli').disabled = !state.config?.analyse?.cli;
 	$('analyse-submit').disabled = analysing;
 	updateAnalyseButton();
+	viewHooks.controls?.();
 }
 
 // The last submitted choice when still offered, else the bundled example, else
@@ -1255,6 +1305,7 @@ function fillScripts(select, scripts, optional, chosen, example) {
 }
 
 async function showAnalyse() {
+	if (viewHooks.busy?.()) return;
 	if (!state.config?.analyse) return;
 	$('analyse-slide').textContent = state.openOptions?.path || '';
 	if (!state.analysing) {
@@ -1383,12 +1434,12 @@ $('analyse-form').addEventListener('submit', async event => {
 	} catch (error) { failAnalyse(error); }
 });
 $('plane').addEventListener('change', () => {
-	state.preferColour = false;
+	if (viewHooks.busy?.()) return;
 	selectPlane(state.plane?.channel === selectedPlane()?.channel);
 });
 $('z-slider').addEventListener('input', () => {
 	const plane = state.zPlanes[Number($('z-slider').value)];
-	if (!plane || state.opening) return;
+	if (!plane || state.opening || viewHooks.busy?.()) return;
 	$('plane').value = plane.key;
 	selectPlane(true);
 });
@@ -1396,13 +1447,15 @@ $('backend').addEventListener('change', () => { $('threads').disabled = $('backe
 $('fit').addEventListener('click', fit);
 $('halo').addEventListener('change', haloChanged);
 $('native').addEventListener('click', nativeSize);
-$('zoom-in').addEventListener('click', () => zoom(1 / 1.25));
-$('zoom-out').addEventListener('click', () => zoom(1.25));
+$('zoom-in').addEventListener('click', () => zoomSteps(-1));
+$('zoom-out').addEventListener('click', () => zoomSteps(1));
 
 canvas.addEventListener('wheel', event => {
 	event.preventDefault();
 	const rect = canvas.getBoundingClientRect();
-	zoom(Math.exp(Math.max(-2, Math.min(2, event.deltaY * .002))), event.clientX - rect.left, event.clientY - rect.top);
+	const notches = event.deltaMode === 1 ? event.deltaY / kWheelLinesPerNotch
+		: event.deltaMode === 2 ? event.deltaY : event.deltaY / kWheelPixelsPerNotch;
+	zoomSteps(notches, event.clientX - rect.left, event.clientY - rect.top);
 }, {passive: false});
 canvas.addEventListener('pointerdown', event => {
 	if (!state.plane || state.opening || event.button !== 0) return;
@@ -1414,11 +1467,12 @@ canvas.addEventListener('pointermove', event => {
 	const box = canvas.getBoundingClientRect();
 	const x = state.x + (event.clientX - box.left - canvas.clientWidth / 2) * ratio() * state.mpp;
 	const y = state.y + (event.clientY - box.top - canvas.clientHeight / 2) * ratio() * state.mpp;
-	$('position').textContent = `${x.toFixed(1)}, ${y.toFixed(1)} µm`;
+	$('position').textContent = Pvue.positionText(x, y);
 	if (!state.drag || state.drag.id !== event.pointerId) return;
-	state.x -= (event.clientX - state.drag.x) * ratio() * state.mpp;
-	state.y -= (event.clientY - state.drag.y) * ratio() * state.mpp;
-	state.drag.x = event.clientX; state.drag.y = event.clientY; changed();
+	const dx = (event.clientX - state.drag.x) * ratio();
+	const dy = (event.clientY - state.drag.y) * ratio();
+	state.drag.x = event.clientX; state.drag.y = event.clientY;
+	panBy(dx, dy);
 });
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(name, () => {
 	state.drag = null; canvas.classList.remove('dragging');
@@ -1430,9 +1484,7 @@ function navigateMini(event, clamp) {
 	const x = (event.clientX - rect.left) * mini.width / rect.width;
 	const y = (event.clientY - rect.top) * mini.height / rect.height;
 	if (!clamp && (x < box.x || x > box.x + box.width || y < box.y || y > box.y + box.height)) return false;
-	state.x = state.plane.x + Math.max(0, Math.min(box.width, x - box.x)) / box.scale;
-	state.y = state.plane.y + Math.max(0, Math.min(box.height, y - box.y)) / box.scale;
-	changed(); return true;
+	setView({...navigation.minimapMetric(box, state.plane, x, y), mpp: state.mpp}); return true;
 }
 mini.addEventListener('pointerdown', event => {
 	if (event.button !== 0 || state.opening || !navigateMini(event, false)) return;
@@ -1446,18 +1498,20 @@ for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) mini.ad
 
 document.addEventListener('keydown', event => {
 	if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); showOpen(); return; }
+	if (event.key === 'Escape' && viewHooks.escape?.()) { event.preventDefault(); return; }
 	if ($('open-dialog').open || $('generate-dialog').open || $('analyse-dialog').open || !state.plane || state.opening || /INPUT|SELECT|TEXTAREA/.test(event.target.tagName)) return;
 	const key = event.key.toLowerCase();
 	if (key === 'f') fit();
 	else if (key === '1') nativeSize();
-	else if (key === '+' || key === '=') zoom(1 / 1.25);
-	else if (key === '-') zoom(1.25);
+	else if (key === '+' || key === '=') zoomSteps(-1);
+	else if (key === '-') zoomSteps(1);
 	else if (key.startsWith('arrow')) {
-		if (key === 'arrowleft') state.x -= canvas.width * state.mpp / 4;
-		if (key === 'arrowright') state.x += canvas.width * state.mpp / 4;
-		if (key === 'arrowup') state.y -= canvas.height * state.mpp / 4;
-		if (key === 'arrowdown') state.y += canvas.height * state.mpp / 4;
-		changed();
+		const stepX = canvas.width * navigation.keyPan;
+		const stepY = canvas.height * navigation.keyPan;
+		if (key === 'arrowleft') panBy(stepX, 0);
+		if (key === 'arrowright') panBy(-stepX, 0);
+		if (key === 'arrowup') panBy(0, stepY);
+		if (key === 'arrowdown') panBy(0, -stepY);
 	} else return;
 	event.preventDefault();
 });
@@ -1470,6 +1524,9 @@ setupSidePanel();
 async function start() {
 	try {
 		state.config = await (await api('/api/state')).json();
+		try { applyIcc = Boolean(state.config.icc && globalThis.localStorage?.getItem(kIccSettingKey) === '1'); }
+		catch (_) { /* Storage blocked. */ }
+		navigation = Pvue.nav(state.config.nav);
 		$('root-label').textContent = state.config.root;
 		showRootEditor(false);
 		makeClient();

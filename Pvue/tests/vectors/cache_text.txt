@@ -1,0 +1,23 @@
+# The cache panel's text (cache_text.h), one case per line, checked by both
+# tests/cache_text_test.cpp and web/pvue_view_test.cjs so that the C++ text and
+# its JS twin cannot drift apart. "-" is a figure the backend does not give.
+#
+# cache <bytes> <cap> <tiles> <hits> <misses> <bypassed> -> <text>
+cache 12897484 268435456 448 935 3 0 -> 12 / 256 MiB · 448 tiles · 5% full · 99.6% hits
+cache 2359296 33554432 10 - - 0 -> 2.3 / 32 MiB · 10 tiles · 7% full
+cache 1048576 33554432 4 0 0 0 -> 1.0 / 32 MiB · 4 tiles · 3% full
+cache 33554432 33554432 5020 0 935 3 -> 32 / 32 MiB · 5,020 tiles · 100% full · 0.0% hits · 3 bypassed
+cache 0 0 - - - 0 -> off
+cache - 33554432 - - - 0 -> —
+#
+# title <c|d> <bytes> <cap> <tiles> <hits> <misses> <bypassed> -> <text>
+title c 12897484 268435456 448 935 3 0 -> 448 tiles of 28.1 KiB on average, each stored at its own size. 935 hits, 3 misses since the image was opened.
+title d 1048576 33554432 4 - - 0 -> 4 tiles in slots of 256.0 KiB on average, a slot per decoded tile.
+title c 33554432 33554432 5020 0 935 3 -> 5,020 tiles of 6.5 KiB on average, each stored at its own size. 0 hits, 935 misses since the image was opened. 3 tiles were sent past this cache: no slot was free to hold them. Open the slide with a larger TBF.
+title c 0 0 - - - 0 ->
+#
+# level <level> <synthetic 0|1> <TBF tiles> <PBF tiles> <PBF slots> -> <text>
+level -1 0 0 0 0 -> Level: awaiting first render
+level 5 1 0 0 0 -> Level 5: synthetic, no tile cache
+level 3 0 120 90 128 -> Level 3: TBF 120 tiles · PBF 90 / 128 slots (70%)
+level 2 0 1234 0 0 -> Level 2: TBF 1,234 tiles · PBF 0 / 0 slots

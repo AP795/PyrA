@@ -222,6 +222,11 @@ static bool AppendSvsIfd ( TIFF *tif,
 			tile_width, tile_height, compression );
 
 	auto level = Level{};
+	if (compression != COMPRESSION_JXL) {
+		level.icc_profile_id = ReadTiffIccProfile( tif, *pyramid );
+		if (!level.icc_profile_id && !pyramid->levels.empty())
+			level.icc_profile_id = pyramid->levels.front().icc_profile_id;
+	}
 	level.tile_w = (int)tile_width;
 	level.tile_h = (int)tile_height;
 // 33003 stores YCbCr with the JPEG 2000 MCT switched off, so the decoder cannot
@@ -287,7 +292,7 @@ bool SvsLoader::Open ( Ppyr &pyramid ) {
 // while the current directory is still IFD 0.
 	TIFFSetDirectory( tif, 0 );
 	ReadTiffProperties( tif, pyramid );
-	ReadTiffIccProfile( tif, pyramid );
+	ReadTiffIccProfile( tif, pyramid, true );
 	{
 		const char *base_desc = nullptr;
 		if (TIFFGetField( tif, TIFFTAG_IMAGEDESCRIPTION, &base_desc ))

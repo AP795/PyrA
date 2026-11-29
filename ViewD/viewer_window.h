@@ -53,6 +53,11 @@ public:
 	bool slide_report_enabled () const { return slide_report_enabled_; }
 	void set_slide_report_enabled ( bool enabled ) { slide_report_enabled_ = enabled; }
 	const QString &last_slide_report () const { return last_slide_report_; }
+// Settings: the zoom factor of a +/- key press or a wheel notch (pvue::nav_zoom_step).
+	double zoom_step () const;
+	void set_zoom_step ( double step );
+	bool apply_icc () const { return apply_icc_; }
+	void set_apply_icc ( bool enabled );
 // The reader options of the next open: the cache sizes and type are Settings'.
 	const pyra_context_options &reader_options () const { return reader_options_; }
 	void set_reader_options ( const pyra_context_options &options ) { reader_options_ = options; }
@@ -72,6 +77,8 @@ private:
 	void update_z_slider ( int index );
 	void open_dialog ( pyra_backend backend );
 	void generate_dialog ();
+	void make_gallery ();
+	void update_readouts ();
 	void generation_finished ( const QString &path, const QString &error, bool open_result );
 	void schedule_render ();
 	void dispatch_render ();
@@ -98,8 +105,11 @@ private:
 	QDockWidget *inspector_ = nullptr;
 	QSplitter *inspector_splitter_ = nullptr;
 	QProgressBar *busy_ = nullptr;
+	QLabel *zoom_readout_ = nullptr;
+	QLabel *position_readout_ = nullptr;
 	QAction *open_ = nullptr;
 	QAction *generate_ = nullptr;
+	QAction *make_gallery_ = nullptr;
 	QAction *fit_ = nullptr;
 	QAction *native_ = nullptr;
 	QAction *record_ = nullptr;
@@ -141,6 +151,7 @@ private:
 	QElapsedTimer clock_;
 	QString last_slide_report_;
 	bool slide_report_enabled_ = false;
+	bool apply_icc_ = false;
 	bool report_frame_pending_ = false;
 	int smoke_step_ = -1;
 };
