@@ -30,8 +30,9 @@ headers supply the composition rule (`compose_rgb_from_channels`,
 | Synthetic-slide codecs | `synthetic_codecs.h` |
 | What a server agrees on | `pvue_http.h` |
 | Slide report | `slide_report.h/.cpp` |
+| Settings (texts, bounds, apply rule) | `settings.h/.cpp` |
 | Browser client (WebAssembly) | `wasm/pvue_client.cpp` |
-| Browser page side | `web/pvue_worker.js`, `web/pvue_view.js` |
+| Browser page side | `web/pvue_worker.js`, `web/pvue_view.js`, `web/pvue_settings.js` |
 
 ## One viewer behaviour, two viewers
 
@@ -56,9 +57,13 @@ Figures shown as text are rounded half up in integer arithmetic on both sides,
 so the digits match whatever the language's own rounding.
 
 Navigation (`view_nav.h`): sizes are device pixels, so 1:1 is one source pixel
-per physical pixel; the centre stays on the plane; a key press or wheel notch
-zooms by the zoom step (1.25 by default, 1.05 to 3, each viewer's Settings);
-the view stays between 64 device pixels per source pixel and 64 times the fit.
+per physical pixel. A key press or wheel notch zooms by the zoom step (1.25 by
+default, 1.05 to 3, each viewer's Settings or the WSIA `zoom_step` cfg key), and
+a wheel zooms about the mouse. The view stays between 64 device pixels per source
+pixel and the fit, or 1:1 for a plane smaller than the viewport. The viewport's
+edges stay on the plane; an axis along which the whole plane shows is centred
+(`nav_clamp`, `nav_constrain`). The WSIA viewers (wsia, wsia_web) navigate
+through the same functions; WSIA compiles `view_nav.cpp` and `view_recipe.cpp`.
 
 ## The display rule
 
@@ -157,8 +162,15 @@ client.send({epoch, generation, plane, display: true, x, y, width, height, mpp})
 - `onOpened` receives the slide's distinct colour composites,
   `[{reference, planes: [r, g, b]}]`.
 - A request with `display: true` renders the display view around `plane`. The
-  worker posts the final RGBA8 frame, placed by its request's rectangle in
-  microns. The `complete` flag reports whether all required pixels were rendered.
+  worker posts the final frame, placed by its request's rectangle in microns.
+  The `complete` flag reports whether all required pixels were rendered.
+- A frame comes as `message.bitmap`, an `ImageBitmap` ready to draw. The worker
+  uploads the frame to a WebGL2 texture straight from the WebAssembly memory (no
+  copy, shared memory included), draws it texel for texel and transfers it.
+  Without WebGL2 in workers, above the texture size limit, after a lost context,
+  or with the option `frameBitmaps: false`, it comes as RGBA8 `message.pixels`
+  (`width` x `height`), and the page makes the image. A frame the client drops
+  (older than the one shown, or of a closed slide) has its bitmap closed.
 - A request with `icc: true` asks Pvue to apply the embedded RGB profile. Both
   HTTP fallback paths send the request as `icc=1` to the render route.
 - Requests travel in lanes (`send(request, 'render', 'overview')` for a minimap):
@@ -180,6 +192,54 @@ client.send({epoch, generation, plane, display: true, x, y, width, height, mpp})
 - `Pvue.haloRequest(view, halo, maxEdge)`, `Pvue.servesView` and
   `Pvue.needsRender` are the frame rules: a view plus its halo band, reused until
   half the halo is used up.
+- `Pvue.backdropRects(bounds, imageWidth, imageHeight, view)` and
+  `Pvue.placedRect(frame, view)` (C++ `backdrop_rects`, `placed_rect`) say where
+  a viewer draws: the low-resolution image of `bounds` under the frame, only its
+  part inside the view, so the area no frame covers yet (a pan's new edge, a zoom
+  out) shows the coarse image rather than the background; and the frame at its
+  own rectangle. ViewD, ViewW and WSIA's web viewer (whose backdrop is its
+  minimap image) draw by them.
+
+## Settings
+
+Every viewer's Settings dialog follows one model, `settings.h`:
+
+- **Texts.** `settings_text(SettingsText)` holds every hint and label once:
+  the cache hint, TBF/PBF, cache type, resets, report, ICC, OpenSlide, no slide,
+  zoom step, halo, Cancel/Apply. ViewD's Qt dialog calls it. A server sends the
+  texts to its page with the bounds as `settings_json()`. ViewW's `/api/state`
+  has `settings`, and WSIA's web viewer has `SETTINGS`. No JS copy of a text
+  exists.
+- **Bounds.** TBF at least `kCacheTbfMinMiB` (1), PBF at least
+  `kCachePbfMinMiB` (0), at most `kCacheMaxMiB` for a reader or
+  `kClientCacheMaxMiB` for the browser client (`cache_size_valid`).
+- **Halo clamp.** `view_halo_setting` turns a halo percent into a setting: it
+  rounds into 0..`kViewHaloMaxPercent`, and anything that is not a number gives
+  the default.
+- **Apply rule.** `settings_apply(before, after, reset_compressed,
+  reset_decoded, slide_open)` decides, per reader:
+  - with no open slide, nothing happens now;
+  - a new size or type reopens the slide, with every cache empty;
+  - otherwise the checked caches are reset in place.
+
+`Pvue.settingsRules(settings_json)` (`pvue_view.js`) is the JS twin. The
+vectors in `tests/vectors/settings.txt` pin both sides and every text key.
+
+`web/pvue_settings.js` is the browser dialog:
+
+- `Pvue.settingsDialogHtml(settings, layout)` builds the
+  `<dialog id="settings-dialog">` content from a layout. The layout lists the
+  cache columns (ViewW: Server and Browser; WSIA's web viewer: Browser only,
+  since its server slide is shared by every user) and the fields (checkbox,
+  number, select).
+- `Pvue.readSettings` reads the values back, and `Pvue.fillCacheColumn` fills
+  one column.
+
+WSIA's desktop viewer builds its Qt dialog from the same model, as ViewD does. Its caches are a process-wide override of its configuration, because its display and its in-process analyses share one session per slide. A new size reaches the open slide at once and a new type at its next open, since it has no in-place reopen. Its halo sizes the buffer rendered around a minimap glide.
+
+The element ids are the ones ViewW has always used (`settings-server-tbf`,
+`settings-zoom-step`, ...). The component stores nothing: each viewer keeps its
+own settings.
 
 ## The slide report
 

@@ -20,7 +20,8 @@ both viewers show the same pixels, and it navigates, lists planes, reports
 caches and checks recordings by Pvue's rules, so they behave alike (see
 [Pvue/README.md](../Pvue/README.md#one-viewer-behaviour-two-viewers)).
 Navigation counts device pixels: 1:1 shows one source pixel per physical pixel
-at any display scaling. The centre stays on the slide. **+**, **−** and a wheel
+at any display scaling. The view's edges stay on the slide, zooming out stops at
+the fit, and the wheel zooms about the mouse. **+**, **−** and a wheel
 notch zoom by the zoom step (Settings, 1.25 by default; `zoom-step` in the
 status file). Where no frame covers the view yet, the minimap's overview is
 drawn under it, and past 1:1 the pixels are shown unsmoothed. The status bar
@@ -29,7 +30,8 @@ resolution. A slide with channels named R, G and B
 lists a **Colour (R, G, B)** entry per focal plane first (Pvue's
 `display_composites`), selected on open; the Z slider steps through them, and
 every channel stays listed for single-channel inspection.
-**Settings** (the gear, ⚙︎, on the toolbar) holds what the web viewer's
+**Settings** (the gear, ⚙︎, on the toolbar; its texts, bounds and apply rule
+are Pvue's `settings.h`, as in the web viewer) holds what the web viewer's
 Settings holds for its server: the TBF and PBF sizes in MiB, the cache type
 (Arena: one pool per cache for the whole slide; Per level: one pool per level,
 sized to its tiles), a reset per cache, and **Show a slide report when a slide

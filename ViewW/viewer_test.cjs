@@ -26,6 +26,18 @@ function openAnswer(planes, composites = []) {
 		preferred_view: composites.length ? `display:${composites[0]}` : String(planes[0].index)};
 }
 
+// The server's settings_json(): the texts are the Pvue vectors' (the C++ test
+// pins each to settings.cpp), the bounds settings.h's.
+function settingsJson() {
+	const lines = fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'tests', 'vectors', 'settings.txt'), 'utf8').split(/\r?\n/);
+	const texts = {};
+	for (const line of lines.filter(line => line.startsWith('text '))) {
+		const arrow = line.indexOf('->');
+		texts[line.slice(5, arrow).trim()] = line.slice(arrow + 2).trim();
+	}
+	return {texts, tbf_min: 1, pbf_min: 0, cache_max_mib: 1048576, client_cache_max_mib: 768, halo_default: 20, halo_max: 50};
+}
+
 // Exercise the shipped script and its event wiring with a minimal DOM. These
 // checks do not replace browser layout, painting, or native range-input checks.
 async function viewer(dicom = true, {globals = {}, client = false, local = true, responses = {}, initial = ''} = {}) {
@@ -46,7 +58,7 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 		return elements.get(id);
 	}
 	const config = {max_edge: 4096, root: '/images', local, initial_image: initial, tbf_mib: 32, pbf_mib: 32, client, server_pbf_mib: 0, client_tbf_mib: 256, client_pbf_mib: 256, client_cache_max_mib: 768, cache_max_mib: 1048576, render_delay_ms: 35, colour_channel: 'Colour (R, G, B)', nav: {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3,
-		zoom_in_limit: 64, zoom_out_limit: 64, wheel_max_notches: 10, key_pan: 0.25}, threads: 4, view_halo: 20, view_halo_max: 50, synthetic: {
+		zoom_in_limit: 64, wheel_max_notches: 10, key_pan: 0.25}, settings: settingsJson(), threads: 4, view_halo: 20, view_halo_max: 50, synthetic: {
 		codecs: [{id: 1, name: 'JPEG', lossless: false, lossy: true, dicom, tiled: true, untiled: true},
 			{id: 4, name: 'JPEG XL', lossless: true, lossy: true, dicom: false, tiled: true, untiled: false},
 			{id: 6, name: 'LZW', lossless: true, lossy: false, dicom: false, tiled: false, untiled: true}],
@@ -78,6 +90,7 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 		...globals
 	});
 	vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'web', 'pvue_view.js'), 'utf8'), context);
+	vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'web', 'pvue_settings.js'), 'utf8'), context);
 	vm.runInContext(fs.readFileSync(path.join(__dirname, 'viewer.js'), 'utf8'), context);
 	await new Promise(setImmediate);
 	const runtime = vm.runInContext('({state, selectPlane, updateControls, viewRequest, setGenerating, doOpen, refreshCache, ' +
@@ -544,18 +557,21 @@ test('test_viewer_halo_zero_renders_exact_view', async () => {
 		[view.x, view.y, view.width, view.height]);
 });
 
-// Navigation is Pvue's (Pvue.nav): the zoom step is this browser's setting, and
-// the centre stays on the plane.
-test('test_viewer_zoom_step_setting_and_centre_clamp', async () => {
+// Navigation is Pvue's (Pvue.nav): the zoom step is this browser's setting, the
+// viewport's edges stay on the plane (1000 x 1000 µm in a 640 x 480 canvas), and
+// zooming out stops at the fit.
+test('test_viewer_zoom_step_setting_edge_clamp_and_fit_limit', async () => {
 	const {state, element} = await viewer(true, {globals: {localStorage: storage({'pyra.zoomStep': '2'})}});
-	Object.assign(state, {x: 500, y: 500, mpp: 4});
+	Object.assign(state, {x: 500, y: 500, mpp: 1});
 	element('zoom-in').listeners.click();
-	assert.equal(state.mpp, 2);
+	assert.equal(state.mpp, 0.5);
 	element('zoom-out').listeners.click();
-	assert.equal(state.mpp, 4);
-	Object.assign(state, {x: -300, y: 1400});
+	assert.equal(state.mpp, 1);
+	Object.assign(state, {x: -300, y: 1400, mpp: 1});
 	element('zoom-in').listeners.click();
-	assert.deepEqual([state.x, state.y, state.mpp], [0, 1000, 2]);
+	assert.deepEqual([state.x, state.y, state.mpp], [160, 880, 0.5]);
+	for (let i = 0; i < 4; ++i) element('zoom-out').listeners.click();
+	assert.deepEqual([state.x, state.y, state.mpp], [500, 500, 1000 / 480]);
 });
 
 test('test_viewer_halo_field_clamped_to_server_limit', async () => {
@@ -863,6 +879,37 @@ test('test_viewer_overview_from_server_after_client_failure', async () => {
 		display: false, lane: "overview", message: "vector"})`, context);
 	assert.equal(state.pendingOverview?.overview, 1);
 	assert.equal(state.pendingOverview?.plane, state.plane.index);
+});
+
+// A browser-client frame for the shown plane, carrying the worker's ImageBitmap.
+async function bitmapFrameViewer() {
+	const made = [];
+	const viewer_ = await viewer(true, {client: true, globals: {...capable,
+		createImageBitmap: async image => { made.push(image); return {close() {}}; }}});
+	vm.runInContext('client.message({type: "opened", generation: client.generation, composites: []})', viewer_.context);
+	const bitmap = {closed: false, close() { this.closed = true; }};
+	const message = epoch => ({type: 'frame', width: 4, height: 4, complete: true, ms: 1, bitmap,
+		request: {epoch, lane: 'view', id: 1, viewId: 1, plane: viewer_.state.plane.index, x: 0, y: 0, width: 4,
+			height: 4, mpp: 1}});
+	return {...viewer_, made, bitmap, message};
+}
+
+test('test_web_client_frame_uses_worker_bitmap', async () => {
+	const {state, context, made, bitmap, message} = await bitmapFrameViewer();
+	context.message = message(state.epoch);
+	await vm.runInContext('clientFrame(message)', context);
+	assert.equal(made.length, 0);
+	assert.equal(state.frame.bitmap, bitmap);
+	assert.equal(bitmap.closed, false);
+});
+
+test('test_web_client_frame_closes_stale_bitmap', async () => {
+	const {state, context, made, bitmap, message} = await bitmapFrameViewer();
+	context.message = message(state.epoch - 1);
+	await vm.runInContext('clientFrame(message)', context);
+	assert.equal(made.length, 0);
+	assert.equal(bitmap.closed, true);
+	assert.notEqual(state.frame?.bitmap, bitmap);
 });
 
 // The slide report. The viewer opens slides through doOpen with this answer.

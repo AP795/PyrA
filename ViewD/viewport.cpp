@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "viewport.h"
+#include "view_frame.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -13,12 +14,6 @@
 #include <cmath>
 
 namespace pyra::test {
-namespace {
-
-// Qt's wheel unit: one notch is this many eighths of a degree.
-constexpr auto kWheelUnitsPerNotch = 120.0;
-
-} // namespace
 
 
 Viewport::Viewport ( QWidget *parent ) : QWidget( parent )
@@ -81,6 +76,14 @@ QRectF Viewport::view_rect () const
 }
 
 
+QPointF Viewport::clamped_center ( QPointF metric ) const
+{
+	const auto view = pyra::pvue::nav_clamp( { metric.x(), metric.y(), view_.mpp }, plane_, device_width(),
+		device_height() );
+	return { view.cx, view.cy };
+}
+
+
 void Viewport::set_view ( const pyra::pvue::NavView &view )
 {
 	view_ = view;
@@ -92,7 +95,7 @@ void Viewport::changed ()
 {
 	if (!has_plane_)
 		return;
-	view_ = pyra::pvue::nav_clamp( view_, plane_ );
+	view_ = pyra::pvue::nav_constrain( view_, plane_, device_width(), device_height() );
 	update();
 	emit view_changed();
 }
@@ -108,7 +111,7 @@ void Viewport::fit ()
 void Viewport::native_size ()
 {
 	if (has_plane_)
-		set_view( pyra::pvue::nav_native( view_, plane_ ) );
+		set_view( pyra::pvue::nav_native( view_, plane_, device_width(), device_height() ) );
 }
 
 
@@ -132,7 +135,7 @@ void Viewport::pan ( QPointF pixels )
 	if (!has_plane_)
 		return;
 	const auto device = pixels * devicePixelRatioF();
-	set_view( pyra::pvue::nav_pan( view_, plane_, device.x(), device.y() ) );
+	set_view( pyra::pvue::nav_pan( view_, plane_, device_width(), device_height(), device.x(), device.y() ) );
 }
 
 
@@ -154,27 +157,31 @@ void Viewport::paintEvent ( QPaintEvent * )
 		painter.drawText( rect(), Qt::AlignCenter, tr( "Open a slide to begin" ) );
 		return;
 	}
+//
+// Pvue's backdrop and placement rules (view_frame.h), which ViewW's page draws
+// by too; they give device pixels, the painter takes logical ones.
 	const auto world = view_rect();
-	const auto scale = 1.0 / ( view_.mpp * devicePixelRatioF() );
-	const auto target = [&world, scale] ( const QRectF &metric ) {
-		return QRectF( ( metric.topLeft() - world.topLeft() ) * scale, metric.size() * scale );
+	const auto view = pyra::pvue::ViewRect{ world.x(), world.y(), world.width(), world.height(), view_.mpp };
+	const auto dpr = devicePixelRatioF();
+	const auto logical = [dpr] ( const pyra::pvue::PixelRect &device ) {
+		return QRectF( device.x / dpr, device.y / dpr, device.width / dpr, device.height / dpr );
 	};
 	if (!overview_.isNull()) {
-		const auto bounds = QRectF( plane_.x, plane_.y, plane_.width, plane_.height );
-		const auto shown = bounds.intersected( world );
-		if (!shown.isEmpty()) {
-			const auto sx = overview_.width() / bounds.width();
-			const auto sy = overview_.height() / bounds.height();
-			const auto source = QRectF( ( shown.x() - bounds.x() ) * sx, ( shown.y() - bounds.y() ) * sy,
-				shown.width() * sx, shown.height() * sy );
+		const auto backdrop = pyra::pvue::backdrop_rects( { plane_.x, plane_.y, plane_.width, plane_.height, 0 },
+			overview_.width(), overview_.height(), view );
+		if (backdrop.shown) {
+			const auto &source = backdrop.source;
 			painter.setRenderHint( QPainter::SmoothPixmapTransform, true );
-			painter.drawImage( target( shown ), overview_, source );
+			painter.drawImage( logical( backdrop.target ), overview_,
+				QRectF( source.x, source.y, source.width, source.height ) );
 		}
 	}
 	if (!image_.isNull()) {
 // Smooth when zoomed out; past 1:1 the source pixels show as they are, as on the page.
 		painter.setRenderHint( QPainter::SmoothPixmapTransform, view_.mpp > plane_.native_mpp );
-		painter.drawImage( target( image_rect_ ), image_ );
+		const auto frame = pyra::pvue::ViewRect{ image_rect_.x(), image_rect_.y(), image_rect_.width(),
+			image_rect_.height(), view_.mpp };
+		painter.drawImage( logical( pyra::pvue::placed_rect( frame, view ) ), image_ );
 	}
 	painter.end();
 	if (frame_pending_ && !image_.isNull()) {
@@ -224,7 +231,7 @@ void Viewport::mouseReleaseEvent ( QMouseEvent *event )
 
 void Viewport::wheelEvent ( QWheelEvent *event )
 {
-	zoom_steps( -event->angleDelta().y() / kWheelUnitsPerNotch, event->position() );
+	zoom_steps( -event->angleDelta().y() / pyra::pvue::kWheelDeltaPerNotch, event->position() );
 	event->accept();
 }
 

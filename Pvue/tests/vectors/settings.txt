@@ -1,0 +1,59 @@
+# Pvue's viewer settings (settings.h), one case per line, checked by both
+# tests/settings_test.cpp and web/pvue_view_test.cjs (Pvue.settings) so that the
+# C++ rule and its JS twin cannot drift apart.
+#
+# halo <percent> -> <setting>: rounded into 0..kViewHaloMaxPercent; not a number is the default
+halo nan -> 20
+halo -5 -> 0
+halo 12.4 -> 12
+halo 49.6 -> 50
+halo 50 -> 50
+halo 80 -> 50
+#
+# cache <tbf|pbf> <MiB> <max MiB> -> 1|0
+cache tbf 0 256 -> 0
+cache tbf 0.5 256 -> 0
+cache tbf 1 256 -> 1
+cache pbf 0 256 -> 1
+cache pbf -1 256 -> 0
+cache pbf 256 256 -> 1
+cache pbf 257 256 -> 0
+#
+# apply <before tbf pbf type> <after tbf pbf type> <reset compressed decoded> <slide open> -> <reopen compressed decoded>
+apply 256 256 0 256 256 0 1 0 1 -> 0 1 0
+apply 256 256 0 256 256 0 0 1 1 -> 0 0 1
+apply 256 256 0 512 256 0 1 1 1 -> 1 0 0
+apply 256 256 0 256 256 1 0 0 1 -> 1 0 0
+apply 256 256 0 512 256 0 0 0 0 -> 0 0 0
+apply 256 256 0 256 256 0 1 1 0 -> 0 0 0
+#
+# text <key> -> <text>: every text a Settings dialog shows, in settings_json()
+text cache_hint -> TBF holds compressed tiles, PBF decoded ones. A new size or type reopens the open slide, keeping the view, with every cache empty. A reset empties one cache and restarts its hit count.
+text server_reset_hint -> Resetting the server TBF leaves the browser's HTTP cache as it is: tiles the browser already holds are not asked for again.
+text remembered_browser -> This browser remembers the settings.
+text remembered_viewer -> The viewer remembers the settings.
+text server -> Server
+text browser -> Browser
+text tbf -> TBF · MiB
+text pbf -> PBF · MiB
+text pbf_zero -> 0 keeps no decoded tiles.
+text cache_type -> Cache type
+text cache_type_hint -> Arena: one pool per cache for the whole slide. Per level: one pool per level, sized to its tiles.
+text arena -> Arena
+text per_level -> Per level
+text reset_tbf -> Reset TBF
+text reset_pbf -> Reset PBF
+text report -> Show a slide report when a slide is closed
+text report_hint_web -> The report gives the wait for the display after a user action and each cache's hit ratio and peak. It is shown when another slide is opened or the open one reopens; after the tab is closed, at the next start.
+text report_hint_desktop -> The report gives the wait for the display after a user action and each cache's hit ratio and peak. It is shown when another slide is opened, the open one reopens, or the viewer exits.
+text icc -> Apply embedded ICC profile
+text icc_unusable -> The selected view has no usable ICC profile.
+text openslide_cache -> OpenSlide keeps its own cache
+text no_slide -> No slide is open: the settings apply to the next one.
+text zoom_step -> Zoom step
+text zoom_step_hint -> The zoom factor of a +/− key press or a wheel notch.
+text halo -> Halo · %
+text halo_hint -> Rendered beyond the view on every side, as a share of its width, so that a short pan shows pixels already rendered; 0 renders the view only. A larger halo makes each frame slower.
+text cancel -> Cancel
+text apply -> Apply
+text title -> Settings

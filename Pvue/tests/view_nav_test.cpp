@@ -65,14 +65,39 @@ void test_view_nav_zoom_vectors ()
 void test_view_nav_pan_vectors ()
 {
 	for (const auto &v : pyra::pvue::test::read_vectors( "view_nav.txt", "pan" ))
-		expect_view( pyra::pvue::nav_pan( view( v, 5 ), plane( v, 0 ), v.number( 8 ), v.number( 9 ) ), v );
+		expect_view( pyra::pvue::nav_pan( view( v, 5 ), plane( v, 0 ), v.number( 8 ), v.number( 9 ), v.number( 10 ),
+			v.number( 11 ) ), v );
 }
 
 
 void test_view_nav_native_vectors ()
 {
 	for (const auto &v : pyra::pvue::test::read_vectors( "view_nav.txt", "native" ))
-		expect_view( pyra::pvue::nav_native( view( v, 5 ), plane( v, 0 ) ), v );
+		expect_view( pyra::pvue::nav_native( view( v, 5 ), plane( v, 0 ), v.number( 8 ), v.number( 9 ) ), v );
+}
+
+
+void test_view_nav_clamp_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_nav.txt", "clamp" ))
+		expect_view( pyra::pvue::nav_clamp( view( v, 5 ), plane( v, 0 ), v.number( 8 ), v.number( 9 ) ), v );
+}
+
+
+void test_view_nav_constrain_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_nav.txt", "constrain" ))
+		expect_view( pyra::pvue::nav_constrain( view( v, 5 ), plane( v, 0 ), v.number( 8 ), v.number( 9 ) ), v );
+}
+
+
+void test_view_nav_limits_json_has_no_zoom_out_limit ()
+{
+	const auto json = pyra::pvue::nav_limits_json( 2.0 );
+	require( json.find( "\"zoom_step\":2," ) != std::string::npos, "configured step missing: " + json );
+	require( json.find( "zoom_out_limit" ) == std::string::npos, "zoom-out limit still sent: " + json );
+	require( pyra::pvue::nav_limits_json( 100.0 ).find( "\"zoom_step\":3," ) != std::string::npos,
+		"step not clamped" );
 }
 
 
@@ -127,6 +152,9 @@ bool run_view_nav_tests ()
 	passed &= run_case( "test_view_nav_zoom_vectors", test_view_nav_zoom_vectors );
 	passed &= run_case( "test_view_nav_pan_vectors", test_view_nav_pan_vectors );
 	passed &= run_case( "test_view_nav_native_vectors", test_view_nav_native_vectors );
+	passed &= run_case( "test_view_nav_clamp_vectors", test_view_nav_clamp_vectors );
+	passed &= run_case( "test_view_nav_constrain_vectors", test_view_nav_constrain_vectors );
+	passed &= run_case( "test_view_nav_limits_json_has_no_zoom_out_limit", test_view_nav_limits_json_has_no_zoom_out_limit );
 	passed &= run_case( "test_view_nav_wheel_and_step_vectors", test_view_nav_wheel_and_step_vectors );
 	passed &= run_case( "test_view_nav_minimap_vectors", test_view_nav_minimap_vectors );
 	passed &= run_case( "test_view_nav_readout_vectors", test_view_nav_readout_vectors );

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "settings_dialog.h"
+#include "settings.h"
 #include "view_compose.h"
 
 #include <QCheckBox>
@@ -20,15 +21,25 @@
 
 namespace pyra::test {
 
+namespace {
+
+// Pvue's text (settings.h): the one ViewW's and WSIA's web dialogs show too.
+QString text ( pyra::pvue::SettingsText key )
+{
+	return QString::fromUtf8( pyra::pvue::settings_text( key ) );
+}
+
+} // namespace
+
+
 SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide_report, bool slide_open,
 	double zoom_step, QWidget *parent, bool apply_icc, bool icc_available )
 	: QDialog( parent ), options_( options )
 {
-	setWindowTitle( tr( "Settings" ) );
+	setWindowTitle( text( pyra::pvue::SettingsText::Title ) );
 	auto *layout = new QVBoxLayout( this );
-	auto *hint = new QLabel( tr( "TBF holds compressed tiles, PBF decoded ones. A new size or type reopens the open "
-		"slide, keeping the view, with every cache empty. A reset empties one cache and restarts its hit count. "
-		"The viewer remembers the settings." ), this );
+	auto *hint = new QLabel( text( pyra::pvue::SettingsText::CacheHint ) + QLatin1Char( ' ' ) +
+		text( pyra::pvue::SettingsText::RememberedViewer ), this );
 	hint->setWordWrap( true );
 	layout->addWidget( hint );
 	auto *form = new QFormLayout;
@@ -39,42 +50,39 @@ SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide
 		spin->setValue( int( std::min<uint64_t>( bytes / kBytesPerMiB, uint64_t( kCacheMaxMiB ) ) ) );
 		return spin;
 	};
-	tbf_ = make_size( "settingsTbf", options.compressed_cache_bytes, 1 );
-	pbf_ = make_size( "settingsPbf", options.decoded_cache_bytes, 0 );
-	pbf_->setToolTip( tr( "0 keeps no decoded tiles." ) );
+	tbf_ = make_size( "settingsTbf", options.compressed_cache_bytes, int( pyra::pvue::kCacheTbfMinMiB ) );
+	pbf_ = make_size( "settingsPbf", options.decoded_cache_bytes, int( pyra::pvue::kCachePbfMinMiB ) );
+	pbf_->setToolTip( text( pyra::pvue::SettingsText::PbfZero ) );
 	type_ = new QComboBox( this );
 	type_->setObjectName( QStringLiteral( "settingsCacheType" ) );
-	type_->addItem( tr( "Arena" ), uint32_t( PYRA_CACHE_ARENA ) );
-	type_->addItem( tr( "Per level" ), uint32_t( PYRA_CACHE_PER_LEVEL ) );
+	type_->addItem( text( pyra::pvue::SettingsText::Arena ), uint32_t( PYRA_CACHE_ARENA ) );
+	type_->addItem( text( pyra::pvue::SettingsText::PerLevel ), uint32_t( PYRA_CACHE_PER_LEVEL ) );
 	type_->setCurrentIndex( std::max( 0, type_->findData( options.cache_topology ) ) );
-	type_->setToolTip( tr( "Arena: one pool per cache for the whole slide. Per level: one pool per level, sized to "
-		"its tiles." ) );
+	type_->setToolTip( text( pyra::pvue::SettingsText::CacheTypeHint ) );
 	reset_tbf_ = new QCheckBox( this );
 	reset_tbf_->setObjectName( QStringLiteral( "settingsResetTbf" ) );
 	reset_pbf_ = new QCheckBox( this );
 	reset_pbf_->setObjectName( QStringLiteral( "settingsResetPbf" ) );
-	form->addRow( tr( "TBF · MiB" ), tbf_ );
-	form->addRow( tr( "PBF · MiB" ), pbf_ );
-	form->addRow( tr( "Cache type" ), type_ );
-	form->addRow( tr( "Reset TBF" ), reset_tbf_ );
-	form->addRow( tr( "Reset PBF" ), reset_pbf_ );
+	form->addRow( text( pyra::pvue::SettingsText::Tbf ), tbf_ );
+	form->addRow( text( pyra::pvue::SettingsText::Pbf ), pbf_ );
+	form->addRow( text( pyra::pvue::SettingsText::CacheType ), type_ );
+	form->addRow( text( pyra::pvue::SettingsText::ResetTbf ), reset_tbf_ );
+	form->addRow( text( pyra::pvue::SettingsText::ResetPbf ), reset_pbf_ );
 	layout->addLayout( form );
-	report_ = new QCheckBox( tr( "Show a slide report when a slide is closed" ), this );
+	report_ = new QCheckBox( text( pyra::pvue::SettingsText::Report ), this );
 	report_->setObjectName( QStringLiteral( "slideReportSetting" ) );
 	report_->setChecked( slide_report );
 	layout->addWidget( report_ );
-	auto *report_hint = new QLabel( tr( "The report gives the wait for the display after a user action and each "
-		"cache's hit ratio and peak. It is shown when another slide is opened, the open one reopens, or the viewer "
-		"exits." ), this );
+	auto *report_hint = new QLabel( text( pyra::pvue::SettingsText::ReportHintDesktop ), this );
 	report_hint->setWordWrap( true );
 	layout->addWidget( report_hint );
 	if (pyra::pvue::kIccSupported) {
-		icc_ = new QCheckBox( tr( "Apply embedded ICC profile" ), this );
+		icc_ = new QCheckBox( text( pyra::pvue::SettingsText::Icc ), this );
 		icc_->setObjectName( QStringLiteral( "settingsApplyIcc" ) );
 		icc_->setChecked( icc_available && apply_icc );
 		icc_->setEnabled( icc_available );
 		if (!icc_available)
-			icc_->setToolTip( tr( "The selected view has no usable ICC profile." ) );
+			icc_->setToolTip( text( pyra::pvue::SettingsText::IccUnusable ) );
 		layout->addWidget( icc_ );
 	}
 	auto *navigation = new QFormLayout;
@@ -84,24 +92,24 @@ SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide
 	zoom_step_->setSingleStep( 0.05 );
 	zoom_step_->setRange( pyra::pvue::kZoomStepMin, pyra::pvue::kZoomStepMax );
 	zoom_step_->setValue( pyra::pvue::nav_zoom_step( zoom_step ) );
-	zoom_step_->setToolTip( tr( "The zoom factor of a +/- key press or a wheel notch, as in the web viewer." ) );
-	navigation->addRow( tr( "Zoom step" ), zoom_step_ );
+	zoom_step_->setToolTip( text( pyra::pvue::SettingsText::ZoomStepHint ) );
+	navigation->addRow( text( pyra::pvue::SettingsText::ZoomStep ), zoom_step_ );
 	layout->addLayout( navigation );
 	const auto openslide = options.backend == PYRA_BACKEND_OPENSLIDE;
 	if (openslide)
 		for (auto *field : std::initializer_list<QWidget *>{ tbf_, type_, reset_tbf_, reset_pbf_ }) {
 			field->setEnabled( false );
-			field->setToolTip( tr( "OpenSlide keeps its own cache" ) );
+			field->setToolTip( text( pyra::pvue::SettingsText::OpenSlideCache ) );
 		}
 	if (!slide_open) {
 		reset_tbf_->setEnabled( false );
 		reset_pbf_->setEnabled( false );
-		auto *note = new QLabel( tr( "No slide is open: the settings apply to the next one." ), this );
+		auto *note = new QLabel( text( pyra::pvue::SettingsText::NoSlide ), this );
 		note->setWordWrap( true );
 		layout->addWidget( note );
 	}
 	auto *buttons = new QDialogButtonBox( QDialogButtonBox::Cancel, this );
-	auto *apply = buttons->addButton( tr( "Apply" ), QDialogButtonBox::AcceptRole );
+	auto *apply = buttons->addButton( text( pyra::pvue::SettingsText::Apply ), QDialogButtonBox::AcceptRole );
 	apply->setDefault( true );
 	connect( buttons, &QDialogButtonBox::accepted, this, &QDialog::accept );
 	connect( buttons, &QDialogButtonBox::rejected, this, &QDialog::reject );

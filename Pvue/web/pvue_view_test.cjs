@@ -24,8 +24,11 @@ function pvue(globals = {}) {
 
 const view = {epoch: 1, generation: 4, plane: 2, display: false, x: 100, y: 50, width: 640, height: 480, mpp: 1};
 
-function worker(fetch, overrides = {}) {
+// Loads pvue_worker.js with a fake client module; `globals` adds to its realm
+// (a fake OffscreenCanvas, say). Posted messages and their transfer lists are kept.
+function worker(fetch, overrides = {}, globals = {}) {
 	const messages = [];
+	const transfers = [];
 	const module = {
 		HEAPU8: new Uint8Array(32), HEAPU32: new Uint32Array(4),
 		_malloc: () => 0, _free() {}, _pvue_client_open: () => 0,
@@ -34,13 +37,147 @@ function worker(fetch, overrides = {}) {
 	const context = vm.createContext({URL, URLSearchParams, AbortController, fetch, onmessage: null,
 		self: {location: {href: 'http://localhost/pvue_worker.js'}},
 		importScripts() {}, createPvueClient: async () => module, setTimeout() {}, performance: {now: () => 0},
-		postMessage: message => messages.push(message)});
+		postMessage: (message, transfer) => { messages.push(message); transfers.push(transfer); }, ...globals});
 	vm.runInContext(fs.readFileSync(path.join(__dirname, 'pvue_worker.js'), 'utf8'), context);
 	const send = data => context.onmessage({data});
-	const open = generation => send({type: 'open', generation, urls: {geometry: '/geometry/{generation}',
-		tile: '/tile/{generation}/{level}/{tile}', render: '/render'}});
-	return {messages, open, send};
+	const open = (generation, extra = {}) => send({type: 'open', generation, urls: {geometry: '/geometry/{generation}',
+		tile: '/tile/{generation}/{level}/{tile}', render: '/render'}, ...extra});
+	return {messages, transfers, open, send, module};
 }
+
+// A worker realm's WebGL2: an OffscreenCanvas whose context records the frame
+// uploads; `lost()` answers isContextLost, `refuse(source)` makes an upload throw
+// a TypeError, `context` false makes getContext answer null.
+function fakeWebgl({lost = () => false, refuse = () => false, maxSize = 16384, context = true} = {}) {
+	const uploads = [];
+	const bitmaps = [];
+	let canvases = 0;
+	const gl = {
+		VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, TEXTURE_2D: 3, TEXTURE_MIN_FILTER: 4, TEXTURE_MAG_FILTER: 5, NEAREST: 6,
+		RGBA8: 7, RGBA: 8, UNSIGNED_BYTE: 9, TRIANGLES: 10, LINK_STATUS: 11, MAX_TEXTURE_SIZE: 12,
+		createProgram: () => ({}), createShader: () => ({}), shaderSource() {}, compileShader() {}, attachShader() {},
+		linkProgram() {}, getProgramParameter: () => true, useProgram() {}, bindTexture() {}, createTexture: () => ({}),
+		texParameteri() {}, getParameter: () => maxSize, viewport() {}, texImage2D() {}, drawArrays() {},
+		isContextLost: () => lost(),
+		texSubImage2D(...args) {
+			const source = args[8];
+			if (refuse(source)) throw new TypeError('shared memory refused');
+			uploads.push(source);
+		}
+	};
+	class OffscreenCanvas {
+		constructor(width, height) { Object.assign(this, {width, height}); ++canvases; }
+		getContext(kind) { return kind === 'webgl2' && context ? gl : null; }
+		transferToImageBitmap() {
+			const bitmap = {width: this.width, height: this.height, closed: false, close() { this.closed = true; }};
+			bitmaps.push(bitmap);
+			return bitmap;
+		}
+	}
+	return {globals: {OffscreenCanvas}, uploads, bitmaps, canvases: () => canvases};
+}
+
+// A client rendering a 2 x 2 frame at heap offset 8 of a shared memory, as the
+// threaded client's; `server` decodes a server frame to the same place.
+const kFrameAt = 8;
+const kFrameBytes = 2 * 2 * 4;
+function frameModule() {
+	const HEAPU8 = new Uint8Array(new SharedArrayBuffer(32));
+	for (let i = 0; i < kFrameBytes; ++i) HEAPU8[kFrameAt + i] = 100 + i;
+	return {HEAPU8, _pvue_client_render: () => 0, _pvue_client_decode: () => 0, _pvue_client_width: () => 2,
+		_pvue_client_height: () => 2, _pvue_client_pixels: () => kFrameAt};
+}
+const settle = async () => { for (let i = 0; i < 4; ++i) await new Promise(setImmediate); };
+const frames = messages => messages.filter(message => message.type === 'frame');
+
+// Renders requests 1..count one after the other; returns the frame messages.
+async function renderFrames(webgl, count = 1, openExtra = {}, between = () => {}) {
+	const {messages, transfers, send, open, module} = worker(async () => byteResponse(1), frameModule(), webgl.globals);
+	open(view.generation, openExtra);
+	await settle();
+	for (let id = 1; id <= count; ++id) {
+		between(id);
+		send({type: 'render', request: {...view, id}});
+		await settle();
+	}
+	return {posted: frames(messages), transfers: transfers.filter((_, i) => messages[i].type === 'frame'), module};
+}
+
+test('test_pvue_worker_frame_bitmap_from_shared_heap', async () => {
+	const webgl = fakeWebgl();
+	const {posted, transfers, module} = await renderFrames(webgl);
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].pixels, undefined);
+	assert.equal(posted[0].bitmap, webgl.bitmaps[0]);
+	assert.deepEqual([posted[0].bitmap.width, posted[0].bitmap.height], [2, 2]);
+	assert.equal(transfers[0].length, 1);
+	assert.equal(transfers[0][0], posted[0].bitmap);
+	assert.equal(webgl.uploads.length, 1);
+	assert.equal(webgl.uploads[0].buffer, module.HEAPU8.buffer);
+	assert.deepEqual([webgl.uploads[0].byteOffset, webgl.uploads[0].length], [kFrameAt, kFrameBytes]);
+});
+
+test('test_pvue_worker_frame_pixels_without_webgl2', async () => {
+	const webgl = fakeWebgl({context: false});
+	const {posted, transfers} = await renderFrames(webgl, 2);
+	assert.equal(posted.length, 2);
+	for (const [i, frame] of posted.entries()) {
+		assert.equal(frame.bitmap, undefined);
+		assert.deepEqual(Array.from(new Uint8Array(frame.pixels)), Array.from({length: kFrameBytes}, (_, j) => 100 + j));
+		assert.equal(transfers[i][0], frame.pixels);
+	}
+	assert.equal(webgl.canvases(), 1);
+});
+
+test('test_pvue_worker_frame_copy_when_shared_upload_refused', async () => {
+	let refusals = 0;
+	const webgl = fakeWebgl({refuse: source => source.buffer instanceof SharedArrayBuffer && ++refusals > 0});
+	const {posted} = await renderFrames(webgl, 2);
+	assert.equal(refusals, 1);
+	assert.equal(webgl.uploads.length, 2);
+	for (const source of webgl.uploads) {
+		assert.equal(source.buffer instanceof SharedArrayBuffer, false);
+		assert.deepEqual(Array.from(source), Array.from({length: kFrameBytes}, (_, j) => 100 + j));
+	}
+	assert.ok(posted.every(frame => frame.bitmap && frame.pixels === undefined));
+});
+
+test('test_pvue_worker_frame_pixels_after_context_loss', async () => {
+	let lost = false;
+	const webgl = fakeWebgl({lost: () => lost});
+	const {posted} = await renderFrames(webgl, 3, {}, id => { lost = id === 2; });
+	assert.deepEqual(posted.map(frame => Boolean(frame.bitmap)), [true, false, true]);
+	assert.equal(posted[1].pixels.byteLength, kFrameBytes);
+	assert.equal(webgl.canvases(), 2);
+});
+
+test('test_pvue_worker_frame_pixels_above_texture_limit', async () => {
+	const {posted} = await renderFrames(fakeWebgl({maxSize: 1}));
+	assert.equal(posted[0].bitmap, undefined);
+	assert.equal(posted[0].pixels.byteLength, kFrameBytes);
+});
+
+test('test_pvue_worker_frame_pixels_when_bitmaps_off', async () => {
+	const webgl = fakeWebgl();
+	const {posted} = await renderFrames(webgl, 1, {bitmaps: false});
+	assert.equal(posted[0].bitmap, undefined);
+	assert.equal(posted[0].pixels.byteLength, kFrameBytes);
+	assert.equal(webgl.canvases(), 0);
+});
+
+test('test_pvue_worker_server_frame_bitmap', async () => {
+	const webgl = fakeWebgl();
+	const {messages, send, open, module} = worker(async url => url.startsWith('/geometry/') ? byteResponse(1)
+		: byteResponse(1, {'X-Pyra-Encoding': 'htj2k', 'X-Pyra-Width': '2', 'X-Pyra-Height': '2'}),
+	frameModule(), webgl.globals);
+	open(view.generation);
+	send({type: 'server', request: {...view, id: 1}});
+	await settle();
+	const [frame] = frames(messages);
+	assert.equal(frame.server, true);
+	assert.equal(frame.bitmap, webgl.bitmaps[0]);
+	assert.equal(webgl.uploads[0].buffer, module.HEAPU8.buffer);
+});
 
 function byteResponse(byte, headers = {}) {
 	return {ok: true, headers: {get: name => headers[name] ?? null},
@@ -172,6 +309,44 @@ test('test_pvue_frame_overview_vectors', () => {
 	}
 });
 
+const nearRect = (rect, values, at) => [rect.x, rect.y, rect.width, rect.height].every((v, i) => near(v, values[at + i]));
+
+test('test_pvue_frame_backdrop_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output, result} of vectors('view_frame.txt', 'backdrop')) {
+		const bounds = {x: input[0], y: input[1], width: input[2], height: input[3]};
+		const backdrop = Pvue.backdropRects(bounds, input[4], input[5], rectAt(input, 6));
+		if (result === 'none') { assert.equal(backdrop, null, line); continue; }
+		assert.ok(backdrop && nearRect(backdrop.source, output, 0) && nearRect(backdrop.target, output, 4), line);
+	}
+});
+
+test('test_pvue_frame_placed_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'placed')) {
+		const placed = Pvue.placedRect({x: input[0], y: input[1], width: input[2], height: input[3]},
+			{x: input[4], y: input[5], mpp: input[6]});
+		assert.ok(nearRect(placed, output, 0), line);
+	}
+});
+
+// settings_json()'s bounds, as a server sends them.
+const kSettingsLimits = {halo_default: 20, halo_max: 50, tbf_min: 1, pbf_min: 0};
+
+test('test_pvue_settings_vectors', () => {
+	const {Pvue} = pvue();
+	const rules = Pvue.settingsRules(kSettingsLimits);
+	for (const {line, words, output} of vectors('settings.txt', 'halo'))
+		assert.equal(rules.viewHalo(Number(words[0])), output[0], line);
+	for (const {line, words, result} of vectors('settings.txt', 'cache'))
+		assert.equal(rules.cacheSizeValid(words[0], Number(words[1]), Number(words[2])), result === '1', line);
+	for (const {line, input, output} of vectors('settings.txt', 'apply')) {
+		const choice = at => ({tbf: input[at], pbf: input[at + 1], type: input[at + 2]});
+		const apply = rules.apply(choice(0), choice(3), input[6] !== 0, input[7] !== 0, input[8] !== 0);
+		assert.deepEqual([apply.reopen, apply.resetCompressed, apply.resetDecoded], output.map(v => v !== 0), line);
+	}
+});
+
 const stat = word => word === '-' ? null : Number(word);
 const cacheRow = (words, at) => ({bytes: stat(words[at]), cap: stat(words[at + 1]), held: stat(words[at + 2]),
 	hits: stat(words[at + 3]), misses: stat(words[at + 4]), bypassed: stat(words[at + 5])});
@@ -196,7 +371,7 @@ test('test_pvue_cache_level_text_vectors', () => {
 });
 
 // view_nav.h's limits, as the server's /api/state sends them.
-const kNavLimits = {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3, zoom_in_limit: 64, zoom_out_limit: 64,
+const kNavLimits = {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3, zoom_in_limit: 64,
 	wheel_max_notches: 10, key_pan: 0.25};
 const navPlane = (values, at) => ({x: values[at], y: values[at + 1], width: values[at + 2], height: values[at + 3],
 	mpp: values[at + 4]});
@@ -215,9 +390,21 @@ test('test_pvue_nav_fit_zoom_pan_native_vectors', () => {
 		expectView(nav.zoom(navView(input, 5), navPlane(input, 0), input[8], input[9], input[10], input[11], input[12]),
 			output, line);
 	for (const {line, input, output} of vectors('view_nav.txt', 'pan'))
-		expectView(nav.pan(navView(input, 5), navPlane(input, 0), input[8], input[9]), output, line);
+		expectView(nav.pan(navView(input, 5), navPlane(input, 0), input[8], input[9], input[10], input[11]), output, line);
 	for (const {line, input, output} of vectors('view_nav.txt', 'native'))
-		expectView(nav.native(navView(input, 5), navPlane(input, 0)), output, line);
+		expectView(nav.native(navView(input, 5), navPlane(input, 0), input[8], input[9]), output, line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'clamp'))
+		expectView(nav.clamp(navView(input, 5), navPlane(input, 0), input[8], input[9]), output, line);
+	for (const {line, input, output} of vectors('view_nav.txt', 'constrain'))
+		expectView(nav.constrain(navView(input, 5), navPlane(input, 0), input[8], input[9]), output, line);
+});
+
+test('test_pvue_wheel_notches_by_delta_mode', () => {
+	const {Pvue} = pvue();
+	assert.equal(Pvue.wheelNotches({deltaMode: 0, deltaY: 100}), 1);
+	assert.equal(Pvue.wheelNotches({deltaMode: 0, deltaY: -4}), -0.04);
+	assert.equal(Pvue.wheelNotches({deltaMode: 1, deltaY: 3}), 1);
+	assert.equal(Pvue.wheelNotches({deltaMode: 2, deltaY: -1}), -1);
 });
 
 test('test_pvue_nav_wheel_and_step_vectors', () => {
@@ -267,7 +454,10 @@ test('test_pvue_client_opens_worker_with_templates', () => {
 	assert.equal(client.open(4), true);
 	assert.equal(workers[0].url, 'w.js?client=c.js');
 	assert.deepEqual(JSON.parse(JSON.stringify(workers[0].posted[0])), {type: 'open', generation: 4,
-		urls, headers: {A: '1'}, tbfMiB: 8, pbfMiB: 0, topology: 1, threads: 2});
+		urls, headers: {A: '1'}, tbfMiB: 8, pbfMiB: 0, topology: 1, threads: 2, bitmaps: true});
+	const off = new Pvue.PvueClient({workerUrl: 'w.js', frameBitmaps: false});
+	off.open(5);
+	assert.equal(workers[1].posted[0].bitmaps, false);
 });
 
 test('test_pvue_client_clear_sent_once_open', () => {
@@ -310,6 +500,19 @@ test('test_pvue_client_drops_older_frames_per_lane', () => {
 	client.message(frame(1, 'overview'));
 	client.message({...frame(9, 'view'), generation: 3});
 	assert.deepEqual(frames, [3, 1]);
+});
+
+test('test_pvue_client_closes_dropped_frame_bitmap', () => {
+	const {Pvue} = pvue();
+	const client = new Pvue.PvueClient({workerUrl: 'w.js', onFrame() {}});
+	client.open(4);
+	const bitmap = () => ({closed: false, close() { this.closed = true; }});
+	const frame = (id, generation = 4) => ({type: 'frame', generation, request: {id, lane: 'view'}, bitmap: bitmap()});
+	const shown = frame(3);
+	const older = frame(2);
+	const stale = frame(9, 3);
+	for (const message of [shown, older, stale]) client.message(message);
+	assert.deepEqual([shown, older, stale].map(message => message.bitmap.closed), [false, true, true]);
 });
 
 test('test_pvue_client_start_reported_whatever_the_generation', () => {

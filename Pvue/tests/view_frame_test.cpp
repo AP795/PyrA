@@ -10,6 +10,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 bool run_case ( const char *name, void ( *test )() );
 
@@ -68,6 +69,38 @@ void test_view_frame_overview_vectors ()
 	}
 }
 
+bool near_rect ( const pyra::pvue::PixelRect &rect, const std::vector<double> &expected, std::size_t at )
+{
+	return near( rect.x, expected[at] ) && near( rect.y, expected[at + 1] ) && near( rect.width, expected[at + 2] ) &&
+		near( rect.height, expected[at + 3] );
+}
+
+
+void test_view_frame_backdrop_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "backdrop" )) {
+		const auto backdrop = pyra::pvue::backdrop_rects( { v.number( 0 ), v.number( 1 ), v.number( 2 ), v.number( 3 ), 0 },
+			v.number( 4 ), v.number( 5 ), rect( v, 6 ) );
+		if (v.result == "none") {
+			require( !backdrop.shown, "failed: " + v.line );
+			continue;
+		}
+		const auto expected = v.results();
+		require( backdrop.shown && near_rect( backdrop.source, expected, 0 ) && near_rect( backdrop.target, expected, 4 ),
+			"failed: " + v.line );
+	}
+}
+
+
+void test_view_frame_placed_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "placed" )) {
+		const auto placed = pyra::pvue::placed_rect( { v.number( 0 ), v.number( 1 ), v.number( 2 ), v.number( 3 ), 0 },
+			{ v.number( 4 ), v.number( 5 ), 0, 0, v.number( 6 ) } );
+		require( near_rect( placed, v.results(), 0 ), "failed: " + v.line );
+	}
+}
+
 } // namespace
 
 
@@ -78,5 +111,7 @@ bool run_view_frame_tests ()
 	passed &= run_case( "test_view_frame_covered_vectors", test_view_frame_covered_vectors );
 	passed &= run_case( "test_view_frame_served_vectors", test_view_frame_served_vectors );
 	passed &= run_case( "test_view_frame_overview_vectors", test_view_frame_overview_vectors );
+	passed &= run_case( "test_view_frame_backdrop_vectors", test_view_frame_backdrop_vectors );
+	passed &= run_case( "test_view_frame_placed_vectors", test_view_frame_placed_vectors );
 	return passed;
 }

@@ -51,6 +51,59 @@ function overviewRect(bounds, overviewEdge) {
 		mpp: Math.max(bounds.width, bounds.height) / overviewEdge};
 }
 
+// The backdrop under a view's frame (backdrop_rects): the part of `view` inside
+// `bounds`, the world rectangle an overview image of imageWidth x imageHeight
+// shows, as {source} image pixels and {target} view-raster pixels; null when
+// they do not meet.
+function backdropRects(bounds, imageWidth, imageHeight, view) {
+	const x0 = Math.max(view.x, bounds.x), y0 = Math.max(view.y, bounds.y);
+	const x1 = Math.min(view.x + view.width, bounds.x + bounds.width);
+	const y1 = Math.min(view.y + view.height, bounds.y + bounds.height);
+	if (x1 <= x0 || y1 <= y0 || bounds.width <= 0 || bounds.height <= 0 || view.mpp <= 0) return null;
+	const sx = imageWidth / bounds.width, sy = imageHeight / bounds.height;
+	return {
+		source: {x: (x0 - bounds.x) * sx, y: (y0 - bounds.y) * sy, width: (x1 - x0) * sx, height: (y1 - y0) * sy},
+		target: {x: (x0 - view.x) / view.mpp, y: (y0 - view.y) / view.mpp, width: (x1 - x0) / view.mpp,
+			height: (y1 - y0) / view.mpp}
+	};
+}
+
+// The settings rules (settings.h) with the bounds a server sends in
+// settings_json(): {halo_default, halo_max, tbf_min, pbf_min, ...}.
+// - viewHalo: a halo percent as a setting, rounded into 0..halo_max; not a number
+//   is the default (view_halo_setting);
+// - cacheSizeValid('tbf'|'pbf', mib, maxMiB) (cache_size_valid);
+// - apply(before, after, resetCompressed, resetDecoded, slideOpen), each choice
+//   {tbf, pbf, type}: a new size or type reopens the open slide, otherwise the
+//   caches asked for are reset in place; without a slide nothing now
+//   (settings_apply).
+function settingsRules(limits) {
+	return {
+		limits,
+		viewHalo(percent) {
+			const value = typeof percent === 'number' ? percent : Number(percent ?? NaN);
+			if (!Number.isFinite(value)) return limits.halo_default;
+			return Math.min(limits.halo_max, Math.max(0, Math.round(value)));
+		},
+		cacheSizeValid(field, mib, maxMiB) {
+			const minimum = field === 'tbf' ? limits.tbf_min : limits.pbf_min;
+			return Number.isFinite(mib) && mib >= minimum && mib <= maxMiB;
+		},
+		apply(before, after, resetCompressed, resetDecoded, slideOpen) {
+			if (!slideOpen) return {reopen: false, resetCompressed: false, resetDecoded: false};
+			const changed = ['tbf', 'pbf', 'type'].some(key => Number(before[key]) !== Number(after[key]));
+			if (changed) return {reopen: true, resetCompressed: false, resetDecoded: false};
+			return {reopen: false, resetCompressed: Boolean(resetCompressed), resetDecoded: Boolean(resetDecoded)};
+		}
+	};
+}
+
+// Where a frame rendered for `frame` lands in the raster of `view` (placed_rect).
+function placedRect(frame, view) {
+	return {x: (frame.x - view.x) / view.mpp, y: (frame.y - view.y) / view.mpp, width: frame.width / view.mpp,
+		height: frame.height / view.mpp};
+}
+
 // The two requests name the same frame: slide, plane and kind of view.
 function sameView(a, b) {
 	return a.epoch === b.epoch && a.generation === b.generation && a.plane === b.plane &&
@@ -75,30 +128,39 @@ function needsRender(frame, inflight, view, halo) {
 
 // Navigation, the JS twin of ../view_nav.h; ../tests/vectors/view_nav.txt holds
 // the cases both test suites check. `limits` are view_nav.h's constants as the
-// server sends them (/api/state "nav": zoom_step, zoom_step_min, zoom_step_max,
-// zoom_in_limit, zoom_out_limit, wheel_max_notches, key_pan). Sizes and offsets
-// are device pixels; a plane is {x, y, width, height, mpp}, a view {x, y, mpp}
-// with (x, y) its centre.
+// server sends them (nav_limits_json: zoom_step, zoom_step_min, zoom_step_max,
+// zoom_in_limit, wheel_max_notches, key_pan). Sizes and offsets are device
+// pixels; a plane is {x, y, width, height, mpp}, a view {x, y, mpp} with (x, y)
+// its centre. A zoom keeps the micron under its anchor; the coarsest view is the
+// fit, or 1:1 for a plane smaller than the viewport; the viewport's edges stay on
+// the plane, and an axis showing the whole plane is centred.
 function nav(limits) {
 	const clampTo = (value, low, high) => Math.min(Math.max(value, low), high);
 	const zoomStep = step => Number.isFinite(step) ? clampTo(step, limits.zoom_step_min, limits.zoom_step_max)
 		: limits.zoom_step;
 	const fitMpp = (plane, width, height) => Math.max(plane.width / Math.max(1, width), plane.height / Math.max(1, height));
-	const clamp = (view, plane) => ({x: clampTo(view.x, plane.x, plane.x + plane.width),
-		y: clampTo(view.y, plane.y, plane.y + plane.height), mpp: view.mpp});
+	const finestMpp = plane => plane.mpp / limits.zoom_in_limit;
+	const coarsestMpp = (plane, width, height) => Math.max(fitMpp(plane, width, height), plane.mpp);
+	const clampAxis = (centre, start, length, span) => span >= length ? start + length / 2
+		: clampTo(centre, start + span / 2, start + length - span / 2);
+	const clamp = (view, plane, width, height) => ({x: clampAxis(view.x, plane.x, plane.width, width * view.mpp),
+		y: clampAxis(view.y, plane.y, plane.height, height * view.mpp), mpp: view.mpp});
+	const constrain = (view, plane, width, height) => clamp({x: view.x, y: view.y,
+		mpp: clampTo(view.mpp, finestMpp(plane), coarsestMpp(plane, width, height))}, plane, width, height);
 	return {
-		limits, zoomStep, fitMpp, clamp,
+		limits, zoomStep, fitMpp, finestMpp, coarsestMpp, clamp, constrain,
 		wheelFactor: (step, notches) => Math.pow(zoomStep(step), clampTo(notches, -limits.wheel_max_notches,
 			limits.wheel_max_notches)),
 		fit: (plane, width, height) => ({x: plane.x + plane.width / 2, y: plane.y + plane.height / 2,
 			mpp: fitMpp(plane, width, height)}),
-		native: (view, plane) => clamp({x: view.x, y: view.y, mpp: plane.mpp}, plane),
+		native: (view, plane, width, height) => clamp({x: view.x, y: view.y, mpp: plane.mpp}, plane, width, height),
 		zoom(view, plane, width, height, factor, dx, dy) {
-			const coarsest = Math.max(fitMpp(plane, width, height), plane.mpp) * limits.zoom_out_limit;
-			const mpp = clampTo(view.mpp * factor, plane.mpp / limits.zoom_in_limit, coarsest);
-			return clamp({x: view.x + dx * (view.mpp - mpp), y: view.y + dy * (view.mpp - mpp), mpp}, plane);
+			const mpp = clampTo(view.mpp * factor, finestMpp(plane), coarsestMpp(plane, width, height));
+			return clamp({x: view.x + dx * (view.mpp - mpp), y: view.y + dy * (view.mpp - mpp), mpp}, plane, width,
+				height);
 		},
-		pan: (view, plane, dx, dy) => clamp({x: view.x - dx * view.mpp, y: view.y - dy * view.mpp, mpp: view.mpp}, plane),
+		pan: (view, plane, width, height, dx, dy) => clamp({x: view.x - dx * view.mpp, y: view.y - dy * view.mpp,
+			mpp: view.mpp}, plane, width, height),
 		keyPan: limits.key_pan,
 		// The plane scaled to fit `width` x `height` and centred there (minimap_box).
 		minimapBox(planeWidth, planeHeight, width, height) {
@@ -133,6 +195,17 @@ function resolutionText(mpp) {
 }
 const positionText = (x, y) => `${fixedText(x, 1)}, ${fixedText(y, 1)} µm`;
 
+// A browser wheel event in notches, positive zooming out (Pvue.nav's
+// wheelFactor takes notches). Browsers report pixels, about this many to a notch
+// (Chrome, Edge, Firefox in pixel mode), or lines, a third of a notch each; a
+// page is a notch.
+const kWheelPixelsPerNotch = 100;
+const kWheelLinesPerNotch = 3;
+function wheelNotches(event) {
+	return event.deltaMode === 1 ? event.deltaY / kWheelLinesPerNotch
+		: event.deltaMode === 2 ? event.deltaY : event.deltaY / kWheelPixelsPerNotch;
+}
+
 // A URL template's {name} placeholders replaced by `values`, URL-encoded.
 function fillTemplate(template, values) {
 	return template.replace(/\{(\w+)\}/g, (match, key) => key in values ? encodeURIComponent(values[key]) : match);
@@ -146,9 +219,11 @@ function viewKey(request) {
 // Drives pvue_worker.js for the open slide. `options`: workerUrl, clientUrl,
 // urls {geometry, tile, render} (templates; render without query), headers,
 // tbfMiB and pbfMiB (cache budgets; pbfMiB 0: none), topology (0 arena, 1 per
-// level), threads, and callbacks onOpened(composites), onFrame(message),
+// level), threads, frameBitmaps (default true: frames come as an ImageBitmap,
+// `message.bitmap`, where the worker has WebGL2; false: always as RGBA8
+// `message.pixels`), and callbacks onOpened(composites), onFrame(message),
 // onError(message), onCache(usage), onStarted(), onStartFailed(reason). Frames of each lane arrive in request order; an older one
-// than the newest shown is dropped.
+// than the newest shown is dropped, its bitmap closed.
 class PvueClient {
 	constructor(options) {
 		this.options = options;
@@ -184,8 +259,9 @@ class PvueClient {
 		this.composites = [];
 		this.generation = generation;
 		if (!this.start()) return false;
-		const {urls, headers, tbfMiB, pbfMiB, topology = 0, threads} = this.options;
-		this.worker.postMessage({type: 'open', generation, urls, headers, tbfMiB, pbfMiB, topology, threads});
+		const {urls, headers, tbfMiB, pbfMiB, topology = 0, threads, frameBitmaps = true} = this.options;
+		this.worker.postMessage({type: 'open', generation, urls, headers, tbfMiB, pbfMiB, topology, threads,
+			bitmaps: frameBitmaps});
 		return true;
 	}
 
@@ -233,7 +309,7 @@ class PvueClient {
 			this.options.onStartFailed?.(message.message);
 			return;
 		}
-		if (message.generation !== this.generation) return;
+		if (message.generation !== this.generation) { message.bitmap?.close(); return; }
 		if (message.type === 'opened') {
 			this.ready = true;
 			this.composites = message.composites || [];
@@ -248,7 +324,7 @@ class PvueClient {
 			this.options.onClearFailed?.(message.message);
 		} else if (message.type === 'frame') {
 			const lane = message.request.lane || 'view';
-			if (message.request.id < this.shown[lane]) return;
+			if (message.request.id < this.shown[lane]) { message.bitmap?.close(); return; }
 			this.shown[lane] = message.request.id;
 			this.options.onFrame?.(message);
 		}
@@ -421,6 +497,6 @@ class SlideReport {
 	}
 }
 
-global.Pvue = {haloRequest, coversRect, servesRect, overviewRect, coversView, servesView, needsRender,
-	nav, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
+global.Pvue = {haloRequest, coversRect, servesRect, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
+	nav, wheelNotches, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);

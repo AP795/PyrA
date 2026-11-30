@@ -30,3 +30,18 @@ served 100 50 640 480 1 101 50 640 480 1 -> 0
 # overview <bounds x y w h> <overview edge> -> <mpp>
 overview 0 0 51200 25600 256 -> 200
 overview 10 20 1000 3000 256 -> 11.71875
+#
+# backdrop <bounds x y w h> <image w h> <view x y w h mpp> -> <source x y w h> <target x y w h> | none
+# The part of the view inside the bounds: image pixels it comes from, view-raster
+# pixels it goes to.
+backdrop 0 0 1000 500 200 100 100 50 400 200 2 -> 20 10 80 40 0 0 200 100
+backdrop 0 0 1000 500 200 100 -500 -250 2000 1000 4 -> 0 0 200 100 125 62.5 250 125
+backdrop 0 0 1000 500 200 100 800 400 400 200 1 -> 160 80 40 20 0 0 200 100
+backdrop 0 0 1000 500 100 100 0 0 1000 500 10 -> 0 0 100 100 0 0 100 50
+backdrop 10 20 300 600 64 128 0 0 160 100 0.5 -> 0 0 32 17.066666666666666 20 40 300 160
+backdrop 0 0 1000 500 200 100 1200 0 100 100 1 -> none
+backdrop 0 0 1000 500 200 100 1000 0 100 100 1 -> none
+#
+# placed <frame x y w h> <view x y mpp> -> <x y w h>: where a frame lands in the view raster
+placed -28 -78 896 736 100 50 1 -> -128 -128 896 736
+placed 0 0 1000 500 -100 -50 2 -> 50 25 500 250

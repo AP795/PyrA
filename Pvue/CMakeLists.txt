@@ -9,8 +9,9 @@
 # through the public C API only; Core's internal headers supply the composition
 # rule (compose_rgb_from_channels), header-only.
 
-add_library(pyra_pvue STATIC view_compose.cpp view_compose.h view_frame.cpp view_frame.h cache_text.cpp cache_text.h
+add_library(pyra_pvue STATIC view_compose.cpp view_recipe.cpp view_compose.h view_frame.cpp view_frame.h cache_text.cpp cache_text.h
 	view_entries.cpp view_entries.h view_nav.cpp view_nav.h recording.cpp recording.h slide_report.cpp slide_report.h
+	settings.cpp settings.h
 	display_rgba.h pvue_http.h pvue_view.h synthetic_codecs.h)
 target_compile_features(pyra_pvue PUBLIC cxx_std_20)
 target_link_libraries(pyra_pvue PUBLIC Pyra::pyra)
@@ -40,7 +41,7 @@ elseif(BUILD_TESTING)
 	add_executable(pyra_pvue_test tests/view_compose_test.cpp tests/render_display_test.cpp
 		tests/slide_report_test.cpp tests/view_frame_test.cpp
 		tests/cache_text_test.cpp tests/view_entries_test.cpp tests/view_nav_test.cpp
-		tests/recording_test.cpp tests/vectors.h)
+		tests/recording_test.cpp tests/settings_test.cpp tests/vectors.h)
 	target_link_libraries(pyra_pvue_test PRIVATE pyra_pvue)
 	if(PYRA_PVUE_WITH_ICC)
 		target_sources(pyra_pvue_test PRIVATE tests/display_icc_test.cpp)
@@ -62,5 +63,7 @@ elseif(BUILD_TESTING)
 	if(PYRA_NODE_EXECUTABLE)
 		add_test(NAME pyra_pvue_view COMMAND "${PYRA_NODE_EXECUTABLE}" --test
 			"${CMAKE_CURRENT_SOURCE_DIR}/web/pvue_view_test.cjs")
+		add_test(NAME pyra_pvue_settings COMMAND "${PYRA_NODE_EXECUTABLE}" --test
+			"${CMAKE_CURRENT_SOURCE_DIR}/web/pvue_settings_test.cjs")
 	endif()
 endif()

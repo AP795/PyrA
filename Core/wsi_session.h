@@ -166,6 +166,29 @@ public:
 		apply_runtime_settings_locked();
 	}
 
+// Empties the open slide's compressed and/or decoded tile cache, as
+// pyra_clear_cache does: idle entries go (a pinned or in-flight tile stays) and
+// the cache's hit and miss counts restart. Waits for a render in progress.
+// Returns the bytes freed; 0 without an open slide.
+	size_t clear_cache ( bool compressed, bool decoded )
+	{
+		auto guard = std::scoped_lock( lifecycle_mutex_ );
+		if (!is_open())
+			return 0;
+		const auto operation = std::scoped_lock( *pyramid_.render_mutex_ );
+		auto freed = size_t{ 0 };
+		auto &stats = pyramid_.stats;
+		if (compressed) {
+			freed += reclaim_idle_cache( pyramid_, false );
+			stats.compressed_cache_hits = stats.compressed_cache_misses = stats.compressed_cache_bypasses = 0;
+		}
+		if (decoded) {
+			freed += reclaim_idle_cache( pyramid_, true );
+			stats.decoded_cache_hits = stats.decoded_cache_misses = 0;
+		}
+		return freed;
+	}
+
 private:
 	void apply_config_locked ( const WsiSessionConfig &config )
 	{

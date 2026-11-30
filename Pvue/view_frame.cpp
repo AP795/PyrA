@@ -45,4 +45,29 @@ ViewRect overview_view ( const ViewRect &bounds, uint32_t overview_edge )
 		std::max( bounds.width_um, bounds.height_um ) / overview_edge };
 }
 
+
+BackdropRects backdrop_rects ( const ViewRect &bounds, double image_width, double image_height,
+	const ViewRect &view )
+{
+	const auto x0 = std::max( view.x_um, bounds.x_um );
+	const auto y0 = std::max( view.y_um, bounds.y_um );
+	const auto x1 = std::min( view.x_um + view.width_um, bounds.x_um + bounds.width_um );
+	const auto y1 = std::min( view.y_um + view.height_um, bounds.y_um + bounds.height_um );
+	if (x1 <= x0 || y1 <= y0 || bounds.width_um <= 0 || bounds.height_um <= 0 || view.mpp <= 0)
+		return {};
+	const auto sx = image_width / bounds.width_um;
+	const auto sy = image_height / bounds.height_um;
+	return { true,
+		{ ( x0 - bounds.x_um ) * sx, ( y0 - bounds.y_um ) * sy, ( x1 - x0 ) * sx, ( y1 - y0 ) * sy },
+		{ ( x0 - view.x_um ) / view.mpp, ( y0 - view.y_um ) / view.mpp, ( x1 - x0 ) / view.mpp,
+			( y1 - y0 ) / view.mpp } };
+}
+
+
+PixelRect placed_rect ( const ViewRect &frame, const ViewRect &view )
+{
+	return { ( frame.x_um - view.x_um ) / view.mpp, ( frame.y_um - view.y_um ) / view.mpp,
+		frame.width_um / view.mpp, frame.height_um / view.mpp };
+}
+
 } // namespace pyra::pvue

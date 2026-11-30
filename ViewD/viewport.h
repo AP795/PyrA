@@ -15,7 +15,8 @@ namespace pyra::test {
 
 // The slide view. Navigation is Pvue's (view_nav.h), as ViewW's page: the mpp is
 // microns per device pixel, so 1:1 shows one source pixel per physical pixel
-// whatever the display's scaling, and the centre stays on the plane.
+// whatever the display's scaling; zooming out stops at the fit, and the
+// viewport's edges stay on the plane.
 class Viewport : public QWidget {
 	Q_OBJECT
 public:
@@ -33,6 +34,9 @@ public:
 	void pan ( QPointF pixels );
 	void center_on ( QPointF metric );
 	QRectF view_rect () const;
+// Where center_on( metric ) puts the view's centre: Pvue's clamp keeps the
+// viewport's edges on the plane.
+	QPointF clamped_center ( QPointF metric ) const;
 	double mpp () const { return view_.mpp; }
 	double zoom_step () const { return zoom_step_; }
 	void set_zoom_step ( double step ) { zoom_step_ = pyra::pvue::nav_zoom_step( step ); }

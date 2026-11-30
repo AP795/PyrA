@@ -8,6 +8,7 @@
 #include "generate_wsi_dialog.h"
 #include "minimap.h"
 #include "open_wsi_dialog.h"
+#include "settings.h"
 #include "settings_dialog.h"
 #include "test_fixture.h"
 #include "view_entries.h"
@@ -755,20 +756,25 @@ void ViewerWindow::settings_dialog ()
 	slide_report_enabled_ = choice.slide_report;
 	set_zoom_step( choice.zoom_step );
 	const auto &next = choice.options;
-	const auto resized = next.compressed_cache_bytes != reader_options_.compressed_cache_bytes ||
-		next.decoded_cache_bytes != reader_options_.decoded_cache_bytes ||
-		next.cache_topology != reader_options_.cache_topology;
+	const auto cache_choice = [] ( const pyra_context_options &options ) {
+		constexpr auto kMiB = 1024.0 * 1024.0;
+		return pyra::pvue::CacheChoice { double( options.compressed_cache_bytes ) / kMiB,
+			double( options.decoded_cache_bytes ) / kMiB, int( options.cache_topology ) };
+	};
+	const auto apply = pyra::pvue::settings_apply( cache_choice( reader_options_ ), cache_choice( next ),
+		choice.resets & PYRA_CACHE_COMPRESSED, choice.resets & PYRA_CACHE_DECODED, slide_open );
+	const auto resized = cache_choice( reader_options_ ) != cache_choice( next );
 	reader_options_.compressed_cache_bytes = next.compressed_cache_bytes;
 	reader_options_.decoded_cache_bytes = next.decoded_cache_bytes;
 	reader_options_.cache_topology = next.cache_topology;
-	if (resized) {
-		if (slide_open)
-			open( last_loaded_image_, reader_options_, {}, true );
+	if (apply.reopen)
+		open( last_loaded_image_, reader_options_, {}, true );
+	if (resized)
 		return;
-	}
 	if (icc_changed && slide_open)
 		select_plane( planes_->currentIndex(), true );
-	clear_caches( choice.resets );
+	clear_caches( ( apply.reset_compressed ? PYRA_CACHE_COMPRESSED : 0u ) |
+		( apply.reset_decoded ? PYRA_CACHE_DECODED : 0u ) );
 }
 
 
@@ -1071,7 +1077,7 @@ bool ViewerWindow::smoke_minimap ( bool drag )
 		send( QEvent::MouseMove, transform.image.bottomRight() + QPointF( 20, 20 ),
 			Qt::NoButton, Qt::LeftButton );
 	send( QEvent::MouseButtonRelease, final, Qt::LeftButton, Qt::NoButton );
-	const auto delta = viewport_->view_rect().center() - transform.metric_at( final );
+	const auto delta = viewport_->view_rect().center() - viewport_->clamped_center( transform.metric_at( final ) );
 	return std::abs( delta.x() ) < 1e-9 && std::abs( delta.y() ) < 1e-9 &&
 		viewport_->mpp() == mpp;
 }

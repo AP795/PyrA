@@ -4,6 +4,7 @@
 
 #include "cache_text.h"
 #include "pvue_cache.h"
+#include "settings.h"
 #include "synthetic_codecs.h"
 #include "view_compose.h"
 #include "view_entries.h"
@@ -370,6 +371,9 @@ public:
 		http_.Get( "/pvue_view.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::pvue_js.data(), assets::pvue_js.size(), "text/javascript; charset=utf-8" );
 		} );
+		http_.Get( "/pvue_settings.js", [] ( const auto &, auto &response ) {
+			response.set_content( assets::settings_js.data(), assets::settings_js.size(), "text/javascript; charset=utf-8" );
+		} );
 #if PYRA_WEB_WITH_CLIENT
 		http_.Get( "/pvue_worker.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::worker_js.data(), assets::worker_js.size(), "text/javascript; charset=utf-8" );
@@ -604,13 +608,6 @@ public:
 			",\"saved\":" + ( saved ? "true" : "false" ) + ",\"save_error\":" + json_string( save_error ) + "}" );
 	}
 
-	// Pvue's navigation limits (view_nav.h) for the page's Pvue.nav.
-	static std::string nav_json () {
-		return std::format( "{{\"zoom_step\":{},\"zoom_step_min\":{},\"zoom_step_max\":{},\"zoom_in_limit\":{},"
-			"\"zoom_out_limit\":{},\"wheel_max_notches\":{},\"key_pan\":{}}}", pvue::kZoomStepDefault, pvue::kZoomStepMin,
-			pvue::kZoomStepMax, pvue::kZoomInLimit, pvue::kZoomOutLimit, pvue::kWheelMaxNotches, pvue::kKeyPanFraction );
-	}
-
 	void state ( const httplib::Request &request, httplib::Response &response ) const {
 		auto defaults = pyra_context_options{};
 		pyra_context_options_init( &defaults );
@@ -620,11 +617,12 @@ public:
 		json( response, "{\"root\":" + json_string( utf8( root() ) ) +
 			",\"initial_image\":" + json_string( options_.initial_image ) +
 			std::format( ",\"icc\":{}", pvue::kIccSupported ) +
-			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"cache_max_mib\":{},\"render_delay_ms\":{},\"colour_channel\":{},\"nav\":{},\"local\":{},\"remote_write\":{} }}",
+			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"cache_max_mib\":{},\"render_delay_ms\":{},\"colour_channel\":{},\"nav\":{},\"settings\":{},\"local\":{},\"remote_write\":{} }}",
 				kMaxRenderEdge, kOverviewEdge, backend.available != 0, defaults.compressed_cache_bytes / kBytesPerMiB,
 				defaults.decoded_cache_bytes / kBytesPerMiB, defaults.decode_threads, synthetic_json(), analyser_.capabilities_json(),
 				PYRA_WEB_WITH_CLIENT != 0, kClientCacheMiB, kClientCacheMiB, kClientCacheMaxMiB, kServerDecodedCacheMiB, options_.view_halo_percent, kViewHaloMaxPercent,
-				kCacheMaxMiB, kRenderDelayMs, json_string( kColourChannel ), nav_json(), local( request ), may_write( request ) ) );
+				kCacheMaxMiB, kRenderDelayMs, json_string( kColourChannel ), pvue::nav_limits_json(), pvue::settings_json(), local( request ),
+				may_write( request ) ) );
 	}
 
 	// Starts writing a synthetic slide into a folder beneath the root; progress

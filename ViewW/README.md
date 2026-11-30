@@ -186,7 +186,9 @@ the server's. A revisited area can be served from the browser's tile cache.
   immutable; a stale generation returns 410.
 - A Web Worker (Pvue's `pvue_worker.js`) runs the client. For each view it renders
   what it holds, fetches the missing tiles (six at a time), and renders again.
-  The worker sends the final frame and its completion status to the page. Opening
+  The worker sends the final frame and its completion status to the page, as an
+  `ImageBitmap` made on WebGL2 in the worker (RGBA8 pixels where workers have no
+  WebGL2), so the page draws it without converting it. Opening
   another slide cancels the old fetches and isolates the new slide's tiles.
 - The client keeps 256 MiB in each of its compressed and decoded caches
   (`kClientCacheMiB`). A view whose tiles exceed this cannot complete, so the
@@ -257,7 +259,9 @@ the server's. A revisited area can be served from the browser's tile cache.
   runs, "not running" if it failed to start (the status bar gives the reason),
   and "no browser client" when the build has none.
   The browser's HTTP cache is not counted.
-- **Settings.** The gear button on the toolbar opens the cache settings: for
+- **Settings.** The gear button on the toolbar opens the cache settings (Pvue's
+  dialog, `pvue_settings.js`, with the texts and bounds of `settings_json()` in
+  `/api/state`; see `Pvue/README.md`): for
   the server and for the browser client, the TBF and PBF sizes in MiB, the cache
   type (Arena: one pool per cache for the whole slide; Per level: one pool per
   level, sized to its tiles) and a reset checkbox per cache. They replace the
@@ -290,9 +294,10 @@ the server's. A revisited area can be served from the browser's tile cache.
   level last used (for the server, the level of the last tile it sent or
   rendered; for the browser, the last render's), as the Qt viewer shows it.
 - **Navigation and plane list.** Fit, zoom, 1:1, pan, the minimap and the
-  readouts follow Pvue's rules (`Pvue.nav`, the Qt viewer's too): the centre
-  stays on the slide, and **+**, **−** and a wheel notch zoom by the zoom step
-  in Settings (1.25 by default, `pyra.zoomStep`). The plane list, its labels and
+  readouts follow Pvue's rules (`Pvue.nav`, the Qt viewer's too): the view's
+  edges stay on the slide, zooming out stops at the fit, the wheel zooms about
+  the mouse, and **+**, **−** and a wheel notch zoom by the zoom step in Settings
+  (1.25 by default, `pyra.zoomStep`). The plane list, its labels and
   the entry a first open selects come from the server (`/api/open` "views",
   "preferred_view"); the colour entries appear once the client runs.
 - **Side panel.** Drag the bar between the image and the panel (or focus it and

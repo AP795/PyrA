@@ -202,10 +202,32 @@ function viewRequest() {
 
 // Halo band rendered around the visible view on every side, as a percentage of
 // the view's raster width, so slow panning moves over pixels already rendered.
+// Pvue's clamp (settings.h, view_halo_setting); not a number is the server's
+// --view-halo.
 function haloPercent(value) {
-	const percent = Math.round(Number(value));
-	return Number.isFinite(percent) ? Math.min(Math.max(percent, 0), state.config.view_halo_max) : state.config.view_halo;
+	return Number.isFinite(Number(value)) ? settingsRules().viewHalo(Number(value)) : state.config.view_halo;
 }
+
+// Pvue's settings rules, with the bounds the server sent (settings_json).
+function settingsRules() { return Pvue.settingsRules(state.config.settings); }
+
+// The Settings dialog's layout: Pvue builds it (web/pvue_settings.js) from the
+// server's settings_json() - the texts and bounds ViewD's dialog has too.
+const kSettingsLayout = {
+	columns: [{key: 'server', title: 'server'}, {key: 'browser', title: 'browser'}],
+	hints: ['cache_hint', 'server_reset_hint', 'remembered_browser'],
+	fields: [{id: 'report', kind: 'checkbox', label: 'report', hint: 'report_hint_web'},
+		{id: 'icc', kind: 'checkbox', label: 'icc', hidden: true},
+		{id: 'zoom-step', kind: 'number', label: 'zoom_step', hint: 'zoom_step_hint', step: 0.05}]
+};
+
+function setupSettings() {
+	$('settings-dialog').innerHTML = Pvue.settingsDialogHtml(state.config.settings, kSettingsLayout);
+	for (const id of ['settings-close', 'settings-cancel']) $(id).addEventListener('click', () => $('settings-dialog').close());
+	$('settings-form').addEventListener('submit', event => { event.preventDefault(); applySettings(); });
+}
+
+const settingsText = key => state.config.settings.texts[key];
 
 function setupHalo() {
 	let saved = null;
@@ -516,7 +538,7 @@ function openSettings() {
 		const field = $(settingId('server', id));
 		if (openslide) field.disabled = true;
 		else if (!id.startsWith('reset')) field.disabled = false;
-		field.title = openslide ? 'OpenSlide keeps its own cache' : '';
+		field.title = openslide ? settingsText('openslide_cache') : '';
 	}
 	for (const key of kCacheFields) {
 		$(settingId('browser', key)).disabled = !clientRuns;
@@ -528,10 +550,10 @@ function openSettings() {
 	$('settings-icc-label').hidden = !state.config.icc;
 	icc.checked = available && applyIcc;
 	icc.disabled = !available || Boolean(viewHooks.busy?.());
-	$('settings-icc-label').title = available ? '' : 'The selected view has no usable ICC profile.';
+	$('settings-icc-label').title = available ? '' : settingsText('icc_unusable');
 	Object.assign($('settings-zoom-step'), {min: state.config.nav.zoom_step_min, max: state.config.nav.zoom_step_max,
 		value: String(zoomStep())});
-	$('settings-note').textContent = state.image ? '' : 'No image is open: the settings apply to the next one.';
+	$('settings-note').textContent = state.image ? '' : settingsText('no_slide');
 	$('settings-error').textContent = '';
 	$('settings-dialog').showModal();
 }
@@ -568,13 +590,24 @@ async function applySettings() {
 		($(settingId(side, 'reset-pbf')).checked ? kClearDecoded : 0);
 	const resets = {server: flags('server'), browser: flags('browser')};
 	$('settings-dialog').close();
-	if (JSON.stringify(before) !== JSON.stringify(after) && state.openOptions) {
+// Pvue's rule (settings_apply) per reader: a new size or type reopens the open
+// image, otherwise the caches asked for are reset in place.
+	const rules = settingsRules();
+	const choice = options => ({tbf: Number(options.tbf_mib ?? options.tbfMiB), pbf: Number(options.pbf_mib ?? options.pbfMiB),
+		type: Number(options.topology)});
+	const decide = side => rules.apply(choice(before[side]), choice(after[side]), resets[side] & kClearCompressed,
+		resets[side] & kClearDecoded, Boolean(state.image));
+	const decided = {server: decide('server'), browser: decide('browser')};
+	if ((decided.server.reopen || decided.browser.reopen) && state.openOptions) {
 		state.openOptions = {...state.openOptions, ...after.server};
 		reloadImage('Cache settings applied; the image was reopened with empty caches.');
 		return;
 	}
+	const flagsOf = applied => (applied.resetCompressed ? kClearCompressed : 0) | (applied.resetDecoded ? kClearDecoded : 0);
+	resets.server = flagsOf(decided.server);
+	resets.browser = flagsOf(decided.browser);
 	try {
-		if (resets.server && state.image) {
+		if (resets.server) {
 			const fields = {};
 			if (resets.server & kClearCompressed) fields.compressed = '1';
 			if (resets.server & kClearDecoded) fields.decoded = '1';
@@ -660,9 +693,10 @@ async function clientFrame(message) {
 	const request = message.request;
 // Any frame of this plane newer than the one shown helps: draw() places a frame
 // by its own rectangle, so one from a slightly older view still lands right.
-	if (request.epoch !== state.epoch) return;
-	const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(message.pixels), message.width,
-		message.height), {colorSpaceConversion: 'none'});
+	if (request.epoch !== state.epoch) { message.bitmap?.close(); return; }
+// The worker sends a ready ImageBitmap where it has WebGL2, else the pixels.
+	const bitmap = message.bitmap ?? await createImageBitmap(new ImageData(new Uint8ClampedArray(message.pixels),
+		message.width, message.height), {colorSpaceConversion: 'none'});
 	if (request.epoch !== state.epoch || request.id < client.shown[request.lane]) { bitmap.close(); return; }
 	if (request.lane === 'overview') {
 		if (!message.complete) { bitmap.close(); requestOverview(true); return; }
@@ -678,10 +712,6 @@ async function clientFrame(message) {
 // Navigation is Pvue's (Pvue.nav, the twin of view_nav.h, ViewD's too), with
 // the server's limits; sizes are the canvas's device pixels.
 let navigation = null;
-// The browser's wheel reports pixels; a notch is about this many (Chrome, Edge,
-// Firefox in pixel mode), a line mode a third of a notch per line.
-const kWheelPixelsPerNotch = 100;
-const kWheelLinesPerNotch = 3;
 const kZoomStepStorageKey = 'pyra.zoomStep';
 
 function zoomStep() {
@@ -691,9 +721,14 @@ function zoomStep() {
 }
 
 function navView() { return {x: state.x, y: state.y, mpp: state.mpp}; }
+// Every view passes Pvue's limits and clamp (nav.constrain).
+function constrained(view) {
+	return state.plane && navigation ? navigation.constrain(view, state.plane, canvas.width, canvas.height) : view;
+}
 function setView(view) {
 	if (viewHooks.busy?.()) return;
-	Object.assign(state, {x: view.x, y: view.y, mpp: view.mpp});
+	const {x, y, mpp} = constrained(view);
+	Object.assign(state, {x, y, mpp});
 	changed();
 }
 
@@ -714,13 +749,13 @@ function zoomSteps(steps, cssX, cssY) { zoom(navigation.wheelFactor(zoomStep(), 
 
 function nativeSize() {
 	if (!state.plane || state.opening) return;
-	setView(navigation.native(navView(), state.plane));
+	setView(navigation.native(navView(), state.plane, canvas.width, canvas.height));
 }
 
 // The image dragged by (dx, dy) device pixels.
 function panBy(dx, dy) {
 	if (!state.plane) return;
-	setView(navigation.pan(navView(), state.plane, dx, dy));
+	setView(navigation.pan(navView(), state.plane, canvas.width, canvas.height, dx, dy));
 }
 
 function miniBox() {
@@ -756,32 +791,27 @@ function drawMini() {
 // after a jump, a pan's new edge, a zoom out - shows the coarse image, not black.
 // Only the overview's part inside the view is drawn, so a deep zoom does not ask
 // for a destination of the whole plane at view scale.
-function drawBackdrop(left, top) {
-	const plane = state.plane;
+function drawBackdrop(view) {
 	const overview = state.overview;
-	const scaleX = overview.width / plane.width;
-	const scaleY = overview.height / plane.height;
-	const x0 = Math.max(left, plane.x);
-	const y0 = Math.max(top, plane.y);
-	const x1 = Math.min(left + canvas.width * state.mpp, plane.x + plane.width);
-	const y1 = Math.min(top + canvas.height * state.mpp, plane.y + plane.height);
-	if (x1 <= x0 || y1 <= y0) return;
+	const backdrop = Pvue.backdropRects(state.plane, overview.width, overview.height, view);
+	if (!backdrop) return;
+	const {source, target} = backdrop;
 	context.imageSmoothingEnabled = true;
-	context.drawImage(overview, (x0 - plane.x) * scaleX, (y0 - plane.y) * scaleY, (x1 - x0) * scaleX,
-		(y1 - y0) * scaleY, (x0 - left) / state.mpp, (y0 - top) / state.mpp, (x1 - x0) / state.mpp, (y1 - y0) / state.mpp);
+	context.drawImage(overview, source.x, source.y, source.width, source.height,
+		target.x, target.y, target.width, target.height);
 }
 
 function draw() {
 	context.fillStyle = '#11171c';
 	context.fillRect(0, 0, canvas.width, canvas.height);
-	const left = state.x - canvas.width * state.mpp / 2;
-	const top = state.y - canvas.height * state.mpp / 2;
-	if (state.overview && state.plane) drawBackdrop(left, top);
+// Pvue's backdrop and placement rules (view_frame.h), which ViewD paints by too.
+	const view = {x: state.x - canvas.width * state.mpp / 2, y: state.y - canvas.height * state.mpp / 2,
+		width: canvas.width * state.mpp, height: canvas.height * state.mpp, mpp: state.mpp};
+	if (state.overview && state.plane) drawBackdrop(view);
 	if (state.frame && state.plane) {
-		const frame = state.frame;
+		const placed = Pvue.placedRect(state.frame.request, view);
 		context.imageSmoothingEnabled = state.mpp > state.plane.mpp;
-		context.drawImage(frame.bitmap, (frame.request.x - left) / state.mpp,
-			(frame.request.y - top) / state.mpp, frame.request.width / state.mpp, frame.request.height / state.mpp);
+		context.drawImage(state.frame.bitmap, placed.x, placed.y, placed.width, placed.height);
 	}
 	drawMini();
 }
@@ -793,7 +823,12 @@ function resize() {
 		const height = Math.max(1, Math.round(item.clientHeight * dpr));
 		if (item.width !== width || item.height !== height) { item.width = width; item.height = height; }
 	}
-	if (state.plane) changed(); else draw();
+	if (!state.plane) { draw(); return; }
+	if (!state.opening && !viewHooks.busy?.()) {
+		const {x, y, mpp} = constrained(navView());
+		Object.assign(state, {x, y, mpp});
+	}
+	changed();
 }
 
 function updateZSlider() {
@@ -1046,8 +1081,6 @@ window.addEventListener('pagehide', () => {
 		globalThis.localStorage?.setItem(kReportPendingKey, JSON.stringify({text: report.text(performance.now()), closed: Date.now()}));
 	} catch (_) { /* Storage blocked. */ }
 });
-for (const id of ['settings-close', 'settings-cancel']) $(id).addEventListener('click', () => $('settings-dialog').close());
-$('settings-form').addEventListener('submit', event => { event.preventDefault(); applySettings(); });
 $('open-form').addEventListener('submit', event => { event.preventDefault(); requestOpen(); });
 $('parent-folder').addEventListener('click', () => showFolder(state.folder.split('/').slice(0, -1).join('/')));
 
@@ -1453,9 +1486,7 @@ $('zoom-out').addEventListener('click', () => zoomSteps(1));
 canvas.addEventListener('wheel', event => {
 	event.preventDefault();
 	const rect = canvas.getBoundingClientRect();
-	const notches = event.deltaMode === 1 ? event.deltaY / kWheelLinesPerNotch
-		: event.deltaMode === 2 ? event.deltaY : event.deltaY / kWheelPixelsPerNotch;
-	zoomSteps(notches, event.clientX - rect.left, event.clientY - rect.top);
+	zoomSteps(Pvue.wheelNotches(event), event.clientX - rect.left, event.clientY - rect.top);
 }, {passive: false});
 canvas.addEventListener('pointerdown', event => {
 	if (!state.plane || state.opening || event.button !== 0) return;
@@ -1527,6 +1558,7 @@ async function start() {
 		try { applyIcc = Boolean(state.config.icc && globalThis.localStorage?.getItem(kIccSettingKey) === '1'); }
 		catch (_) { /* Storage blocked. */ }
 		navigation = Pvue.nav(state.config.nav);
+		setupSettings();
 		$('root-label').textContent = state.config.root;
 		showRootEditor(false);
 		makeClient();

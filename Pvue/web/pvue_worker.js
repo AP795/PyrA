@@ -18,6 +18,12 @@
 //
 // The page addresses the server through URL templates with {generation},
 // {level} and {tile} placeholders and sends its own headers (Pvue.PvueClient).
+//
+// A frame reaches the page as an ImageBitmap it draws at once: the frame is
+// uploaded to a WebGL2 texture straight from the WebAssembly memory (no copy,
+// shared memory included), drawn texel for texel and transferred. Without
+// WebGL2 in workers, with the slide's `bitmaps` false, above the texture limit
+// or after a lost context, the frame goes as RGBA8 pixels instead.
 
 'use strict';
 
@@ -106,6 +112,87 @@ function current(slide, request) {
 	return slide === session && request.id === slide.latest[request.lane || 'view'];
 }
 
+// The frame uploader: a WebGL2 OffscreenCanvas drawing its texture's texels
+// unchanged (texelFetch, rows flipped to the bitmap's top-down order), alpha
+// premultiplied as an ImageBitmap of the pixels would be. Made on the first
+// frame; `null` once made impossible (no OffscreenCanvas or WebGL2).
+const kFrameVertexShader = `#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`;
+const kFrameFragmentShader = `#version 300 es
+precision highp float;
+uniform highp sampler2D frame;
+out vec4 color;
+void main() {
+	ivec2 size = textureSize(frame, 0);
+	vec4 texel = texelFetch(frame, ivec2(int(gl_FragCoord.x), size.y - 1 - int(gl_FragCoord.y)), 0);
+	color = vec4(texel.rgb * texel.a, texel.a);
+}`;
+let uploader;
+
+function makeUploader() {
+	if (typeof OffscreenCanvas !== 'function') return null;
+	const canvas = new OffscreenCanvas(1, 1);
+	const gl = canvas.getContext('webgl2', {alpha: true, premultipliedAlpha: true, antialias: false, depth: false,
+		stencil: false, preserveDrawingBuffer: false});
+	if (!gl) return null;
+	const program = gl.createProgram();
+	for (const [type, source] of [[gl.VERTEX_SHADER, kFrameVertexShader], [gl.FRAGMENT_SHADER, kFrameFragmentShader]]) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, source);
+		gl.compileShader(shader);
+		gl.attachShader(program, shader);
+	}
+	gl.linkProgram(program);
+	if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+	gl.useProgram(program);
+	gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+	return {canvas, gl, width: 0, height: 0, maxSize: gl.getParameter(gl.MAX_TEXTURE_SIZE), shared: true};
+}
+
+// The frame `bytes` (RGBA8, width x height) as an ImageBitmap, or null when the
+// pixels must go instead. A lost context is dropped; the next frame makes another.
+function uploadFrame(bytes, width, height) {
+	if (bytes.length !== width * height * 4) return null;
+	if (uploader?.gl.isContextLost()) { uploader = undefined; return null; }
+	if (uploader === undefined) uploader = makeUploader();
+	if (!uploader || width > uploader.maxSize || height > uploader.maxSize) return null;
+	const {canvas, gl} = uploader;
+	if (uploader.width !== width || uploader.height !== height) {
+		canvas.width = width;
+		canvas.height = height;
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+		gl.viewport(0, 0, width, height);
+		Object.assign(uploader, {width, height});
+	}
+	const upload = source => gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, source);
+// A browser refusing a view of shared memory gets a copy, from then on.
+	if (uploader.shared) {
+		try { upload(bytes); } catch (error) {
+			if (error?.name !== 'TypeError') throw error;
+			uploader.shared = false;
+		}
+	}
+	if (!uploader.shared) upload(bytes.slice());
+	gl.drawArrays(gl.TRIANGLES, 0, 3);
+	return canvas.transferToImageBitmap();
+}
+
+// A frame message's image, {bitmap} or {pixels}, and its transfer list. `bytes`
+// is a view of the frame; `owned` when its buffer is the worker's own to give.
+function frameImage(slide, bytes, width, height, owned) {
+	const bitmap = slide.bitmaps === false ? null : uploadFrame(bytes, width, height);
+	if (bitmap) return {image: {bitmap}, transfer: [bitmap]};
+	const pixels = owned ? bytes : bytes.slice();
+	return {image: {pixels: pixels.buffer}, transfer: [pixels.buffer]};
+}
+
+function clientFrameBytes(width, height) {
+	const pointer = module._pvue_client_pixels();
+	return module.HEAPU8.subarray(pointer, pointer + width * height * 4);
+}
+
 // Fetch a view the server renders as lossless HTJ2K or raw RGBA.
 async function serverRender(slide, request) {
 	await slide.opening;
@@ -118,19 +205,21 @@ async function serverRender(slide, request) {
 	if (!current(slide, request)) return;
 	let width = Number(response.headers.get('X-Pyra-Width'));
 	let height = Number(response.headers.get('X-Pyra-Height'));
-	let pixels = body;
+	let frame = body;
 	const started = performance.now();
-	if (response.headers.get('X-Pyra-Encoding') === 'htj2k') {
+	const decoded = response.headers.get('X-Pyra-Encoding') === 'htj2k';
+	if (decoded) {
 		if (withBytes(body, pointer => module._pvue_client_decode(pointer, body.length)) !== kStatusOk)
 			throw new Error(clientError());
 		width = module._pvue_client_width();
 		height = module._pvue_client_height();
-		pixels = module.HEAPU8.slice(module._pvue_client_pixels(), module._pvue_client_pixels() + width * height * 4);
+		frame = clientFrameBytes(width, height);
 	}
-	postMessage({type: 'frame', generation: slide.generation, request, width, height, pixels: pixels.buffer,
+	const {image, transfer} = frameImage(slide, frame, width, height, !decoded);
+	postMessage({type: 'frame', generation: slide.generation, request, width, height, ...image,
 		complete: response.headers.get('X-Pyra-Incomplete') !== '1', server: true,
 		ms: Number(response.headers.get('X-Pyra-Render-Ms')),
-		decodeMs: performance.now() - started, tiles: 0, bytes: body.length}, [pixels.buffer]);
+		decodeMs: performance.now() - started, tiles: 0, bytes: body.length}, transfer);
 }
 
 async function fetchTiles(slide, request, ids, stats) {
@@ -177,9 +266,9 @@ async function pass(slide, request, stats, last) {
 	if (complete || last || !missing.length) {
 		const width = module._pvue_client_width();
 		const height = module._pvue_client_height();
-		const pixels = module.HEAPU8.slice(module._pvue_client_pixels(), module._pvue_client_pixels() + width * height * 4);
-		postMessage({type: 'frame', generation: slide.generation, request, width, height, pixels: pixels.buffer,
-			complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}, [pixels.buffer]);
+		const {image, transfer} = frameImage(slide, clientFrameBytes(width, height), width, height, false);
+		postMessage({type: 'frame', generation: slide.generation, request, width, height, ...image,
+			complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}, transfer);
 		return true;
 	}
 	while (missing.length && current(slide, request)) {

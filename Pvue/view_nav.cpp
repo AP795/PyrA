@@ -30,6 +30,17 @@ std::string fixed ( double value, int decimals )
 	return std::format( "{}{}.{:0{}}", sign, magnitude / scale, magnitude % scale, decimals );
 }
 
+
+// One axis of nav_clamp: the centre of a viewport `span` wide kept so that both
+// its edges lie on [start, start + length], or the middle when it spans it all.
+double clamp_axis ( double centre, double start, double length, double span )
+{
+	if (span >= length)
+		return start + length / 2;
+	const auto half = span / 2;
+	return std::clamp( centre, start + half, start + length - half );
+}
+
 } // namespace
 
 
@@ -51,10 +62,29 @@ double nav_fit_mpp ( const NavPlane &plane, double width, double height )
 }
 
 
-NavView nav_clamp ( const NavView &view, const NavPlane &plane )
+double nav_finest_mpp ( const NavPlane &plane )
 {
-	return { std::clamp( view.cx, plane.x, plane.x + plane.width ), std::clamp( view.cy, plane.y, plane.y + plane.height ),
-		view.mpp };
+	return plane.native_mpp / kZoomInLimit;
+}
+
+
+double nav_coarsest_mpp ( const NavPlane &plane, double width, double height )
+{
+	return std::max( nav_fit_mpp( plane, width, height ), plane.native_mpp );
+}
+
+
+NavView nav_clamp ( const NavView &view, const NavPlane &plane, double width, double height )
+{
+	return { clamp_axis( view.cx, plane.x, plane.width, width * view.mpp ),
+		clamp_axis( view.cy, plane.y, plane.height, height * view.mpp ), view.mpp };
+}
+
+
+NavView nav_constrain ( const NavView &view, const NavPlane &plane, double width, double height )
+{
+	const auto mpp = std::clamp( view.mpp, nav_finest_mpp( plane ), nav_coarsest_mpp( plane, width, height ) );
+	return nav_clamp( { view.cx, view.cy, mpp }, plane, width, height );
 }
 
 
@@ -64,24 +94,32 @@ NavView nav_fit ( const NavPlane &plane, double width, double height )
 }
 
 
-NavView nav_native ( const NavView &view, const NavPlane &plane )
+NavView nav_native ( const NavView &view, const NavPlane &plane, double width, double height )
 {
-	return nav_clamp( { view.cx, view.cy, plane.native_mpp }, plane );
+	return nav_clamp( { view.cx, view.cy, plane.native_mpp }, plane, width, height );
 }
 
 
 NavView nav_zoom ( const NavView &view, const NavPlane &plane, double width, double height, double factor,
 	double dx, double dy )
 {
-	const auto coarsest = std::max( nav_fit_mpp( plane, width, height ), plane.native_mpp ) * kZoomOutLimit;
-	const auto mpp = std::clamp( view.mpp * factor, plane.native_mpp / kZoomInLimit, coarsest );
-	return nav_clamp( { view.cx + dx * ( view.mpp - mpp ), view.cy + dy * ( view.mpp - mpp ), mpp }, plane );
+	const auto mpp = std::clamp( view.mpp * factor, nav_finest_mpp( plane ), nav_coarsest_mpp( plane, width, height ) );
+	return nav_clamp( { view.cx + dx * ( view.mpp - mpp ), view.cy + dy * ( view.mpp - mpp ), mpp }, plane, width,
+		height );
 }
 
 
-NavView nav_pan ( const NavView &view, const NavPlane &plane, double dx, double dy )
+NavView nav_pan ( const NavView &view, const NavPlane &plane, double width, double height, double dx, double dy )
 {
-	return nav_clamp( { view.cx - dx * view.mpp, view.cy - dy * view.mpp, view.mpp }, plane );
+	return nav_clamp( { view.cx - dx * view.mpp, view.cy - dy * view.mpp, view.mpp }, plane, width, height );
+}
+
+
+std::string nav_limits_json ( double zoom_step )
+{
+	return std::format( "{{\"zoom_step\":{},\"zoom_step_min\":{},\"zoom_step_max\":{},\"zoom_in_limit\":{},"
+		"\"wheel_max_notches\":{},\"key_pan\":{}}}", nav_zoom_step( zoom_step ), kZoomStepMin, kZoomStepMax,
+		kZoomInLimit, kWheelMaxNotches, kKeyPanFraction );
 }
 
 

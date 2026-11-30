@@ -7,6 +7,7 @@
 #include "ptf_write.h"
 #include "tiff_inc.h"
 #include "wsi.h"
+#include "wsi_session.h"
 
 #include <algorithm>
 #include <chrono>
@@ -148,6 +149,35 @@ void test_wsi_render_shared_slide ( const std::filesystem::path &output )
 	second.get();
 	require( pyramid.stats.renders - before == 2 * kRenders, "shared render statistics lost updates" );
 	loader->Close( pyramid );
+}
+
+
+// A session's clear_cache empties the compressed cache in place: the bytes come
+// back, the counts restart, and the next render reads the tile again.
+void test_wsi_session_clear_cache_empties_and_restarts_counts ( const std::filesystem::path &output )
+{
+	const auto path = output / "standalone.ptf";
+	auto session = priml::WsiSession{};
+	auto config = priml::WsiSessionConfig{};
+	config.use_pixbf = false;
+	require( session.ensure_open( path, config ), "session open failed" );
+	auto &pyramid = session.pyramid();
+	const auto render = [&] {
+		auto coverage = priml::Rtlbr<float>{};
+		const auto image = session.loader()->GenerateSourceGrid<uint8_t>( pyramid, 1.0f, pyramid.mrct, &coverage );
+		require( image.is_set(), "session render failed" );
+	};
+	render();
+	render();
+	require( pyramid.stats.compressed_cache_hits > 0, "the second render did not hit the compressed cache" );
+	require( session.clear_cache( true, false ) > 0, "clearing the compressed cache freed nothing" );
+	require( pyramid.stats.compressed_cache_hits == 0 && pyramid.stats.compressed_cache_misses == 0,
+		"the compressed counts did not restart" );
+	render();
+	require( pyramid.stats.compressed_cache_misses > 0 && pyramid.stats.compressed_cache_hits == 0,
+		"the render after clearing found the tile still cached" );
+	session.close();
+	require( session.clear_cache( true, true ) == 0, "a closed session freed bytes" );
 }
 
 
@@ -313,6 +343,9 @@ int main ( int argc, char **argv )
 	} );
 	passed &= run_case( "test_wsi_render_shared_slide", [&] {
 		test_wsi_render_shared_slide( std::filesystem::path( argv[1] ) );
+	} );
+	passed &= run_case( "test_wsi_session_clear_cache_empties_and_restarts_counts", [&] {
+		test_wsi_session_clear_cache_empties_and_restarts_counts( std::filesystem::path( argv[1] ) );
 	} );
 	passed &= run_case( "write_unsupported_codec_fixture", [&] {
 		const auto output = std::filesystem::path( argv[1] );

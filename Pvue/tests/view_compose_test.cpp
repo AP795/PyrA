@@ -26,6 +26,7 @@ bool run_cache_text_tests ();
 bool run_view_entries_tests ();
 bool run_view_nav_tests ();
 bool run_recording_tests ();
+bool run_settings_tests ();
 #if defined(PYRA_PVUE_WITH_ICC)
 bool run_display_icc_tests ( const std::filesystem::path &output );
 #endif
@@ -236,6 +237,7 @@ int main ( int argc, char **argv )
 	passed &= run_view_entries_tests();
 	passed &= run_view_nav_tests();
 	passed &= run_recording_tests();
+	passed &= run_settings_tests();
 	const auto output = std::filesystem::path( std::u8string( reinterpret_cast<const char8_t *>( argv[1] ) ) );
 	passed &= run_render_display_tests( output );
 #if defined(PYRA_PVUE_WITH_ICC)

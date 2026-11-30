@@ -4,6 +4,8 @@
 
 #include "viewer_settings.h"
 
+#include "settings.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
@@ -197,7 +199,7 @@ void ViewerSettings::image_loaded ( const QString &path )
 
 void ViewerSettings::set_view_halo_percent ( int percent )
 {
-	view_halo_percent_ = std::clamp( percent, 0, kViewHaloMaxPercent );
+	view_halo_percent_ = pyra::pvue::view_halo_setting( double( percent ) );
 }
 
 

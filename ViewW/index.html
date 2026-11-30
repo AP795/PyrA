@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 	<title>PyrA · Local viewer</title>
 	<link rel="stylesheet" href="/viewer.css">
 	<script src="/pvue_view.js" defer></script>
+	<script src="/pvue_settings.js" defer></script>
 	<script src="/viewer.js" defer></script>
 	<script src="/viewer_replay.js" defer></script>
 </head>
@@ -86,35 +87,7 @@ SPDX-License-Identifier: MIT
 			<p id="open-error" class="error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancel-dialog">Cancel</button><button id="open-submit" type="submit" class="primary">Open image</button></div>
 		</form>
 	</dialog>
-	<dialog id="settings-dialog">
-		<form id="settings-form">
-			<div class="dialog-heading"><h1>Settings</h1><button type="button" id="settings-close" aria-label="Close">×</button></div>
-			<p class="hint">TBF holds compressed tiles, PBF decoded ones. A new size or type reopens the open image, keeping the view, with every cache empty. A reset empties one cache and restarts its hit count. Resetting the server TBF leaves the browser's HTTP cache as it is: tiles the browser already holds are not asked for again. This browser remembers the settings.</p>
-			<table class="settings-table">
-				<thead><tr><th></th><th scope="col">Server</th><th scope="col">Browser</th></tr></thead>
-				<tbody>
-					<tr><th scope="row">TBF · MiB</th><td><input id="settings-server-tbf" type="number" min="1" required aria-label="Server TBF, MiB"></td>
-						<td><input id="settings-browser-tbf" type="number" min="1" required aria-label="Browser TBF, MiB"></td></tr>
-					<tr><th scope="row">PBF · MiB</th><td><input id="settings-server-pbf" type="number" min="0" required aria-label="Server PBF, MiB"></td>
-						<td><input id="settings-browser-pbf" type="number" min="0" required aria-label="Browser PBF, MiB"></td></tr>
-					<tr><th scope="row">Cache type</th><td><select id="settings-server-type" aria-label="Server cache type"><option value="0">Arena</option><option value="1">Per level</option></select></td>
-						<td><select id="settings-browser-type" aria-label="Browser cache type"><option value="0">Arena</option><option value="1">Per level</option></select></td></tr>
-					<tr><th scope="row">Reset TBF</th><td><input id="settings-server-reset-tbf" type="checkbox" aria-label="Reset the server TBF"></td>
-						<td><input id="settings-browser-reset-tbf" type="checkbox" aria-label="Reset the browser TBF"></td></tr>
-					<tr><th scope="row">Reset PBF</th><td><input id="settings-server-reset-pbf" type="checkbox" aria-label="Reset the server PBF"></td>
-						<td><input id="settings-browser-reset-pbf" type="checkbox" aria-label="Reset the browser PBF"></td></tr>
-				</tbody>
-			</table>
-			<label class="check settings-report"><input id="settings-report" type="checkbox"> Show a slide report when a slide is closed</label>
-			<p class="hint">The report gives the wait for the display after a user action and each cache's hit ratio and peak. It is shown when another slide is opened or the open one reopens; after the tab is closed, at the next start.</p>
-			<label class="check settings-report" id="settings-icc-label" hidden><input id="settings-icc" type="checkbox"> Apply embedded ICC profile</label>
-			<label class="settings-zoom">Zoom step <input id="settings-zoom-step" type="number" step="0.05" required aria-label="Zoom step"></label>
-			<p class="hint">The zoom factor of a +/− key press or a wheel notch, as in the desktop viewer.</p>
-			<p id="settings-note" class="hint"></p>
-			<p id="settings-error" class="error" role="alert"></p>
-			<div class="dialog-actions"><button type="button" id="settings-cancel">Cancel</button><button id="settings-apply" type="submit" class="primary">Apply</button></div>
-		</form>
-	</dialog>
+	<dialog id="settings-dialog"></dialog>
 	<dialog id="report-dialog">
 		<div class="dialog-heading"><h1>Slide report</h1><button type="button" id="report-close" aria-label="Close">×</button></div>
 		<p id="report-note" class="hint" hidden></p>
