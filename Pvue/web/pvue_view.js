@@ -1,6 +1,7 @@
 // PyrA Project, Git ap795/PyrA
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
+// @ts-check
 
 // Pvue's page side, a classic script defining globalThis.Pvue:
 // - the frame rules every viewer uses: a view plus its halo band (haloRequest),
@@ -11,7 +12,7 @@
 // mpp} in microns; `display` asks for the display view around `plane` (a
 // channel composite where the slide has one).
 
-(function (global) {
+(function (/** @type {{Pvue: PvueViewApi}} */ global) {
 'use strict';
 
 // The frame rules, twins of ../view_frame.h; ../tests/vectors/view_frame.txt
@@ -20,6 +21,10 @@
 //
 // The view plus its halo band of `halo` percent of the view's raster width on
 // every side, capped per axis at `maxEdge` pixels (halo_view).
+/**
+ * @template {PvueRect} V
+ * @param {V} view @param {number} halo @param {number} maxEdge @returns {V & {halo: number}}
+ */
 function haloRequest(view, halo, maxEdge) {
 	const width = Math.ceil(view.width / view.mpp);
 	const height = Math.ceil(view.height / view.mpp);
@@ -31,6 +36,7 @@ function haloRequest(view, halo, maxEdge) {
 }
 
 // `frame` holds all of `view`, at the same mpp (view_covered).
+/** @param {PvueRect} frame @param {PvueRect} view */
 function coversRect(frame, view) {
 	return frame.mpp === view.mpp && frame.x <= view.x && frame.y <= view.y &&
 		frame.x + frame.width >= view.x + view.width && frame.y + frame.height >= view.y + view.height;
@@ -38,6 +44,7 @@ function coversRect(frame, view) {
 
 // A frame still serves the view until the view has used up half of its actual
 // halo on any side; without a halo, until the view leaves it (view_served).
+/** @param {PvueRect} frame @param {PvueRect} view */
 function servesRect(frame, view) {
 	const marginX = Math.max(0, (frame.width - view.width) / 4);
 	const marginY = Math.max(0, (frame.height - view.height) / 4);
@@ -47,6 +54,7 @@ function servesRect(frame, view) {
 
 // An incomplete frame is retried as the bare view: same mpp, and the frame was
 // larger than the view on some axis - it carried a halo band (halo_retry).
+/** @param {PvueRect} frame @param {PvueRect} view */
 function haloRetry(frame, view) {
 	return frame.mpp === view.mpp && (frame.width > view.width || frame.height > view.height);
 }
@@ -54,12 +62,18 @@ function haloRetry(frame, view) {
 // The request to render for `view`: the view alone where `failure` {mpp, halo}
 // (or null) names its mpp and `halo`, else haloRequest (view_request). The bare
 // request keeps the `halo` tag, so servesView still matches it.
+/**
+ * @template {PvueRect} V
+ * @param {V} view @param {number} halo @param {number} maxEdge @param {PvueHaloFailure | null} failure
+ * @returns {V & {halo: number}}
+ */
 function viewRequest(view, halo, maxEdge, failure) {
 	if (failure && failure.mpp === view.mpp && failure.halo === halo) return {...view, halo};
 	return haloRequest(view, halo, maxEdge);
 }
 
 // The overview of a plane's bounds, its longest edge `overviewEdge` pixels (overview_view).
+/** @param {Omit<PvueRect, 'mpp'>} bounds @param {number} overviewEdge @returns {PvueRect} */
 function overviewRect(bounds, overviewEdge) {
 	return {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
 		mpp: Math.max(bounds.width, bounds.height) / overviewEdge};
@@ -69,6 +83,7 @@ function overviewRect(bounds, overviewEdge) {
 // `bounds`, the world rectangle an overview image of imageWidth x imageHeight
 // shows, as {source} image pixels and {target} view-raster pixels; null when
 // they do not meet.
+/** @param {Omit<PvueRect, 'mpp'>} bounds @param {number} imageWidth @param {number} imageHeight @param {PvueRect} view */
 function backdropRects(bounds, imageWidth, imageHeight, view) {
 	const x0 = Math.max(view.x, bounds.x), y0 = Math.max(view.y, bounds.y);
 	const x1 = Math.min(view.x + view.width, bounds.x + bounds.width);
@@ -91,6 +106,7 @@ function backdropRects(bounds, imageWidth, imageHeight, view) {
 //   {tbf, pbf, type}: a new size or type reopens the open slide, otherwise the
 //   caches asked for are reset in place; without a slide nothing now
 //   (settings_apply).
+/** @param {PvueSettingsLimits} limits @returns {PvueSettingsRules} */
 function settingsRules(limits) {
 	return {
 		limits,
@@ -113,29 +129,37 @@ function settingsRules(limits) {
 }
 
 // Where a frame rendered for `frame` lands in the raster of `view` (placed_rect).
+/** @param {PvueRect} frame @param {PvueRect} view */
 function placedRect(frame, view) {
 	return {x: (frame.x - view.x) / view.mpp, y: (frame.y - view.y) / view.mpp, width: frame.width / view.mpp,
 		height: frame.height / view.mpp};
 }
 
 // The two requests name the same frame: slide, plane and kind of view.
+/** @param {PvueView} a @param {PvueView} b */
 function sameView(a, b) {
 	return a.epoch === b.epoch && a.generation === b.generation && a.plane === b.plane &&
 		Boolean(a.display) === Boolean(b.display);
 }
 
 // The shown frame is complete and covers the view.
+/** @param {{complete?: boolean, request?: PvueView} | null | undefined} frame @param {PvueView} view */
 function coversView(frame, view) {
 	const shown = frame?.complete && frame.request;
 	return Boolean(shown) && sameView(shown, view) && coversRect(shown, view);
 }
 
 // A prepared request of the current halo serves the view.
+/** @param {PvueView | null | undefined} prepared @param {PvueView} view @param {number} halo */
 function servesView(prepared, view, halo) {
 	return Boolean(prepared) && sameView(prepared, view) && prepared.halo === halo && servesRect(prepared, view);
 }
 
 // The shown complete frame or the request in flight already serves the view.
+/**
+ * @param {{complete?: boolean, request?: PvueView} | null | undefined} frame
+ * @param {PvueView | null | undefined} inflight @param {PvueView} view @param {number} halo
+ */
 function needsRender(frame, inflight, view, halo) {
 	return !(frame?.complete && servesView(frame.request, view, halo)) && !servesView(inflight, view, halo);
 }
@@ -148,17 +172,26 @@ function needsRender(frame, inflight, view, halo) {
 // its centre. A zoom keeps the micron under its anchor; the coarsest view is the
 // fit, or 1:1 for a plane smaller than the viewport; the viewport's edges stay on
 // the plane, and an axis showing the whole plane is centred.
+/** @param {PvueNavLimits} limits @returns {PvueNav} */
 function nav(limits) {
+	/** @type {(value: number, low: number, high: number) => number} */
 	const clampTo = (value, low, high) => Math.min(Math.max(value, low), high);
+	/** @type {PvueNav['zoomStep']} */
 	const zoomStep = step => Number.isFinite(step) ? clampTo(step, limits.zoom_step_min, limits.zoom_step_max)
 		: limits.zoom_step;
+	/** @type {PvueNav['fitMpp']} */
 	const fitMpp = (plane, width, height) => Math.max(plane.width / Math.max(1, width), plane.height / Math.max(1, height));
+	/** @type {PvueNav['finestMpp']} */
 	const finestMpp = plane => plane.mpp / limits.zoom_in_limit;
+	/** @type {PvueNav['coarsestMpp']} */
 	const coarsestMpp = (plane, width, height) => Math.max(fitMpp(plane, width, height), plane.mpp);
+	/** @type {(centre: number, start: number, length: number, span: number) => number} */
 	const clampAxis = (centre, start, length, span) => span >= length ? start + length / 2
 		: clampTo(centre, start + span / 2, start + length - span / 2);
+	/** @type {PvueNav['clamp']} */
 	const clamp = (view, plane, width, height) => ({x: clampAxis(view.x, plane.x, plane.width, width * view.mpp),
 		y: clampAxis(view.y, plane.y, plane.height, height * view.mpp), mpp: view.mpp});
+	/** @type {PvueNav['constrain']} */
 	const constrain = (view, plane, width, height) => clamp({x: view.x, y: view.y,
 		mpp: clampTo(view.mpp, finestMpp(plane), coarsestMpp(plane, width, height))}, plane, width, height);
 	return {
@@ -194,6 +227,7 @@ function nav(limits) {
 // position_text: rounded half up in integers.
 const kResolutionDigits = 4;
 const kResolutionMaxDecimals = 6;
+/** @param {number} value @param {number} decimals */
 function fixedText(value, decimals) {
 	const scale = 10 ** decimals;
 	const units = Math.floor(value * scale + 0.5);
@@ -202,11 +236,14 @@ function fixedText(value, decimals) {
 	if (!decimals) return `${sign}${magnitude}`;
 	return `${sign}${Math.floor(magnitude / scale)}.${String(magnitude % scale).padStart(decimals, '0')}`;
 }
+/** @type {PvueApi['zoomText']} */
 const zoomText = (nativeMpp, mpp) => `${fixedText(100 * nativeMpp / mpp, 1)}%`;
+/** @param {number} mpp */
 function resolutionText(mpp) {
 	const magnitude = mpp > 0 ? Math.floor(Math.log10(mpp)) : 0;
 	return `${fixedText(mpp, Math.min(Math.max(kResolutionDigits - 1 - magnitude, 0), kResolutionMaxDecimals))} µm/px`;
 }
+/** @type {PvueApi['positionText']} */
 const positionText = (x, y) => `${fixedText(x, 1)}, ${fixedText(y, 1)} µm`;
 
 // A browser wheel event in notches, positive zooming out (Pvue.nav's
@@ -215,17 +252,20 @@ const positionText = (x, y) => `${fixedText(x, 1)}, ${fixedText(y, 1)} µm`;
 // page is a notch.
 const kWheelPixelsPerNotch = 100;
 const kWheelLinesPerNotch = 3;
+/** @param {{deltaMode: number, deltaY: number}} event */
 function wheelNotches(event) {
 	return event.deltaMode === 1 ? event.deltaY / kWheelLinesPerNotch
 		: event.deltaMode === 2 ? event.deltaY : event.deltaY / kWheelPixelsPerNotch;
 }
 
 // A URL template's {name} placeholders replaced by `values`, URL-encoded.
+/** @param {string} template @param {Record<string, string | number>} values */
 function fillTemplate(template, values) {
 	return template.replace(/\{(\w+)\}/g, (match, key) => key in values ? encodeURIComponent(values[key]) : match);
 }
 
 // What a failure is remembered by: a plane, or the composite around it.
+/** @param {{display?: boolean, plane: number}} request */
 function viewKey(request) {
 	return `${request.display ? 'display' : 'plane'}:${request.plane}`;
 }
@@ -238,18 +278,25 @@ function viewKey(request) {
 // `message.pixels`), and callbacks onOpened(composites), onFrame(message),
 // onError(message), onCache(usage), onStarted(), onStartFailed(reason). Frames of each lane arrive in request order; an older one
 // than the newest shown is dropped, its bitmap closed.
+/** @implements {PvueClientInstance} */
 class PvueClient {
+	/** @param {PvueClientOptions} options */
 	constructor(options) {
 		this.options = options;
+		/** @type {Worker | null} */
 		this.worker = null;
 		this.generation = 0;
 		this.ready = false;
 		this.started = false;
 		this.icc = false;
+		/** @type {string | null} */
 		this.startFailed = null;
+		/** @type {Set<string>} */
 		this.failed = new Set();
+		/** @type {PvueComposite[]} */
 		this.composites = [];
 		this.next = 0;
+		/** @type {Record<PvueLane, number>} */
 		this.shown = {view: 0, overview: 0};
 	}
 
@@ -267,6 +314,7 @@ class PvueClient {
 		return true;
 	}
 
+	/** @param {number} generation */
 	open(generation) {
 		this.ready = false;
 		this.failed.clear();
@@ -274,18 +322,20 @@ class PvueClient {
 		this.generation = generation;
 		if (!this.start()) return false;
 		const {urls, headers, tbfMiB, pbfMiB, topology = 0, threads, frameBitmaps = true} = this.options;
-		this.worker.postMessage({type: 'open', generation, urls, headers, tbfMiB, pbfMiB, topology, threads,
-			bitmaps: frameBitmaps});
+		this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type: 'open', generation, urls, headers, tbfMiB, pbfMiB,
+			topology, threads, bitmaps: frameBitmaps}));
 		return true;
 	}
 
 	// The browser renders this request itself.
+	/** @param {PvueView} request */
 	usable(request) {
 		return this.ready && this.generation === request.generation && (!request.icc || this.icc) &&
 			!this.failed.has(viewKey(request));
 	}
 
 	// The browser can decode the server's frame for this view.
+	/** @param {PvueView} request */
 	decodes(request) {
 		return this.ready && this.generation === request.generation;
 	}
@@ -293,24 +343,27 @@ class PvueClient {
 	// Empties the open slide's caches, `caches` = 1 compressed | 2 decoded
 	// (PYRA_CACHE_*); onCache answers with the usage after, onClearFailed(reason)
 	// if the module refused.
+	/** @param {number} caches */
 	clear(caches) {
-		if (this.worker && this.ready) this.worker.postMessage({type: 'clear', caches});
+		if (this.worker && this.ready) this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type: 'clear', caches}));
 	}
 
 	// Asks for the client's cache usage; onCache({compressed, decoded}) answers,
 	// each {bytes, cap} (absent before the client has a slide).
 	cacheUsage() {
-		if (this.worker) this.worker.postMessage({type: 'cache'});
+		if (this.worker) this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type: 'cache'}));
 	}
 
 	// `type` 'render' renders in the browser; 'server' decodes the server's frame.
+	/** @param {PvueView} request @param {'render' | 'server'} type @param {PvueLane} lane */
 	send(request, type = 'render', lane = 'view') {
 		request.id = ++this.next;
 		request.lane = lane;
 		request.started = performance.now();
-		this.worker.postMessage({type, request});
+		this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type, request}));
 	}
 
+	/** @param {PvueWorkerReply} message */
 	message(message) {
 		if (message.type === 'started') {
 			this.started = true;
@@ -358,6 +411,7 @@ const roundMs = ms => Math.floor(ms + 0.5);
 const grouped = value => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 const tenths = value => `${Math.floor(value / 10)}.${value % 10}`;
 
+/** @param {number} ms */
 function duration(ms) {
 	const seconds = Math.floor(Math.max(ms, 0) / 1000);
 	if (seconds < 60) return `${seconds} s`;
@@ -365,6 +419,7 @@ function duration(ms) {
 	return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min`;
 }
 
+/** @param {PvueCacheSample | null} last @param {number} hits @param {number} misses */
 function hitsCell(last, hits, misses) {
 	if (!last) return '-';
 	if (!last.capBytes) return 'off';
@@ -374,6 +429,7 @@ function hitsCell(last, hits, misses) {
 	return `${tenths(Math.floor(1000 * hits / lookups))}% (${grouped(hits)} / ${grouped(misses)})`;
 }
 
+/** @param {PvueCacheSample | null} last @param {number} peak */
 function peakCell(last, peak) {
 	if (!last) return '-';
 	if (!last.capBytes) return 'off';
@@ -393,6 +449,7 @@ const cacheMiB = bytes => bytes < kDecimalMiBBelow ? tenths(Math.floor((bytes * 
 	: String(Math.floor((bytes + kBytesPerMiB / 2) / kBytesPerMiB));
 const percentOf = (part, whole) => Math.floor((200 * part + whole) / (2 * whole));
 
+/** @param {PvueCacheRow | null | undefined} row */
 function cacheText(row) {
 	if (!row || !knownStat(row.bytes)) return '—';
 	if (!row.cap) return 'off';
@@ -405,6 +462,7 @@ function cacheText(row) {
 	return text;
 }
 
+/** @param {PvueCacheRow | null | undefined} row @param {boolean} compressed */
 function cacheTitle(row, compressed) {
 	if (!row || !knownStat(row.bytes) || !row.cap) return '';
 	const parts = [];
@@ -422,6 +480,7 @@ function cacheTitle(row, compressed) {
 }
 
 // `use` is {level, synthetic, compressedTiles, decodedTiles, decodedSlots}.
+/** @param {PvueLevelUse} use */
 function levelText(use) {
 	if (use.level < 0) return 'Level: awaiting first render';
 	if (use.synthetic) return `Level ${use.level}: synthetic, no tile cache`;
@@ -431,9 +490,28 @@ function levelText(use) {
 	return text;
 }
 
+/**
+ * @typedef {{name: string, last: PvueCacheSample | null, peakBytes: number, carriedHits: number,
+ *   carriedMisses: number}} PvueReportCache
+ */
+/** @implements {PvueSlideReport} */
 class SlideReport {
-	constructor() { this.open = false; this.caches = []; }
+	constructor() {
+		this.open = false;
+		/** @type {PvueReportCache[]} */
+		this.caches = [];
+// Set by opened().
+		/** @type {string} */ this.path;
+		/** @type {number} */ this.openedAt;
+		/** @type {number[]} */ this.waits;
+		/** @type {number | null} */ this.firstDisplay;
+		/** @type {number} */ this.waitStart;
+		/** @type {number} */ this.actions;
+		/** @type {number} */ this.served;
+		/** @type {boolean} */ this.waiting;
+	}
 
+	/** @param {string} path @param {number} t @param {string[]} names */
 	opened(path, t, names = []) {
 		Object.assign(this, {path, openedAt: t, open: true, caches: [], waits: [], firstDisplay: null,
 			waitStart: 0, actions: 0, served: 0, waiting: false});
@@ -444,11 +522,13 @@ class SlideReport {
 	close() { this.open = false; }
 
 	// A cache that appears after the open; its index follows the declared ones.
+	/** @param {string} name */
 	addCache(name) {
 		this.caches.push({name, last: null, peakBytes: 0, carriedHits: 0, carriedMisses: 0});
 		return this.caches.length - 1;
 	}
 
+	/** @param {boolean} covered @param {number} t */
 	action(covered, t) {
 		if (!this.open || this.firstDisplay === null) return;
 		++this.actions;
@@ -461,6 +541,7 @@ class SlideReport {
 		}
 	}
 
+	/** @param {boolean} coversCurrent @param {number} t */
 	shown(coversCurrent, t) {
 		if (!this.open || !coversCurrent) return;
 		if (this.firstDisplay === null) { this.firstDisplay = t - this.openedAt; return; }
@@ -468,6 +549,7 @@ class SlideReport {
 	}
 
 	// sample: {usedBytes, capBytes, hits, misses, hitsKnown}.
+	/** @param {number} index @param {PvueCacheSample} sample */
 	cache(index, sample) {
 		const cache = this.open && this.caches[index];
 		if (!cache) return;
@@ -476,6 +558,7 @@ class SlideReport {
 	}
 
 	// The cache's counts restart: those so far are carried into the report.
+	/** @param {number} index */
 	cacheReset(index) {
 		const cache = this.open && this.caches[index];
 		if (!cache?.last) return;
@@ -484,6 +567,7 @@ class SlideReport {
 		cache.last.hits = cache.last.misses = 0;
 	}
 
+	/** @param {number} t */
 	text(t) {
 		const lines = [`Slide report: ${this.path} (open ${duration(t - this.openedAt)})`,
 			this.firstDisplay === null ? 'Open → first display: none' : `Open → first display: ${roundMs(this.firstDisplay)} ms`,
@@ -511,6 +595,7 @@ class SlideReport {
 	}
 }
 
+// pvue_settings.js adds the rest.
 global.Pvue = {haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
 	nav, wheelNotches, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);

@@ -1,11 +1,13 @@
 // PyrA Project, Git ap795/PyrA
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
+// @ts-check
 
 'use strict';
 
+/** @type {PvueLookup} */
 const $ = id => document.getElementById(id);
-const token = document.querySelector('meta[name="pyra-session"]').content;
+const token = /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="pyra-session"]')).content;
 const canvas = $('view');
 const context = canvas.getContext('2d', {alpha: false});
 const mini = $('minimap');
@@ -122,7 +124,7 @@ const state = {
 	drag: null, miniDrag: false, folder: '', folderRequest: 0, timer: null
 };
 
-function status(message) { $('status').textContent = message; }
+function showStatus(message) { $('status').textContent = message; }
 
 function updateControls() {
 	const replaying = Boolean(viewHooks.busy?.());
@@ -213,6 +215,7 @@ function settingsRules() { return Pvue.settingsRules(state.config.settings); }
 
 // The Settings dialog's layout: Pvue builds it (web/pvue_settings.js) from the
 // server's settings_json() - the texts and bounds ViewD's dialog has too.
+/** @type {PvueSettingsLayout} */
 const kSettingsLayout = {
 	columns: [{key: 'server', title: 'server'}, {key: 'browser', title: 'browser'}],
 	hints: ['cache_hint', 'server_reset_hint', 'remembered_browser'],
@@ -570,7 +573,7 @@ async function applySettings() {
 	const nextIcc = canChangeIcc ? icc.checked : applyIcc;
 	const iccChanged = applyIcc !== nextIcc;
 	applyIcc = nextIcc;
-	const settings = {};
+	const settings = /** @type {{server: Record<string, number | null>, browser: Record<string, number | null>}} */ ({});
 	for (const side of kCacheSides) {
 		settings[side] = {};
 		for (const key of kCacheFields) {
@@ -608,6 +611,7 @@ async function applySettings() {
 	resets.browser = flagsOf(decided.browser);
 	try {
 		if (resets.server) {
+			/** @type {Record<string, string>} */
 			const fields = {};
 			if (resets.server & kClearCompressed) fields.compressed = '1';
 			if (resets.server & kClearDecoded) fields.decoded = '1';
@@ -616,8 +620,8 @@ async function applySettings() {
 		if (resets.browser) client?.clear(resets.browser);
 		reportReset('server', resets.server);
 		reportReset('client', resets.browser);
-		if (resets.server || resets.browser) status('Caches reset; their hit counts restart.');
-	} catch (error) { status(`Caches not reset: ${error.message}`); }
+		if (resets.server || resets.browser) showStatus('Caches reset; their hit counts restart.');
+	} catch (error) { showStatus(`Caches not reset: ${error.message}`); }
 	if (iccChanged && state.plane && !state.opening) selectPlane(true);
 	await refreshCache();
 }
@@ -634,13 +638,13 @@ function makeClient() {
 		onError: clientError, onFrame: frame => clientFrame(frame).catch(error =>
 			clientError({request: frame.request, server: frame.server, message: error.message})),
 		onCache: usage => showCache('client', usage), onStarted: () => showCache('client', null),
-		onStartFailed: clientStartFailed, onClearFailed: reason => status(`Browser caches not reset: ${reason}`)});
+		onStartFailed: clientStartFailed, onClearFailed: reason => showStatus(`Browser caches not reset: ${reason}`)});
 	client.start();
 	return client;
 }
 
 function clientStartFailed(reason) {
-	status(`Browser rendering unavailable (${reason}); the server renders instead.`);
+	showStatus(`Browser rendering unavailable (${reason}); the server renders instead.`);
 	showCache('client', null);
 }
 
@@ -654,7 +658,7 @@ function clientError(message) {
 	if (request?.lane === 'overview' || message.lane === 'overview') {
 		requestOverview(true);
 	} else if (request && activeView(request)) {
-		status(`Browser rendering unavailable (${message.message}); the server renders instead.`);
+		showStatus(`Browser rendering unavailable (${message.message}); the server renders instead.`);
 		serverView(request, Boolean(message.server));
 	}
 }
@@ -684,7 +688,7 @@ function presentView(bitmap, request, complete, renderer, width, height, renderM
 	$('render-time').textContent = `${renderMs.toFixed(2)} ms (${renderer})`;
 	$('total-time').textContent = `${totalMs.toFixed(2)} ms`;
 	$('raster').textContent = `${width} × ${height}`;
-	status(complete ? state.notice || 'Ready · Drag to pan, scroll to zoom'
+	showStatus(complete ? state.notice || 'Ready · Drag to pan, scroll to zoom'
 		: 'Incomplete render: unavailable image areas are black.');
 }
 
@@ -884,7 +888,8 @@ function fillPlaneList() {
 
 async function pixels(request) {
 	const {generation, plane, display, icc, overview, x, y, width, height, mpp} = request;
-	const params = new URLSearchParams({generation, plane, display: Boolean(display), icc: icc ? '1' : '0'});
+	const params = new URLSearchParams(/** @type {Record<string, any>} */ ({generation, plane, display: Boolean(display),
+		icc: icc ? '1' : '0'}));
 	if (overview) params.set('overview', overview);
 	else for (const [key, value] of Object.entries({x, y, width, height, mpp})) params.set(key, value);
 	const started = performance.now();
@@ -933,7 +938,7 @@ async function doOpen(task) {
 	$('image-label').hidden = false;
 	$('image-label').textContent = task.options.path;
 	$('open-dialog').close();
-	status(state.notice || `Opened ${task.options.path} · ${image.open_ms.toFixed(1)} ms`);
+	showStatus(state.notice || `Opened ${task.options.path} · ${image.open_ms.toFixed(1)} ms`);
 	state.opening = false;
 	updateControls();
 	selectPlane(Boolean(kept));
@@ -966,7 +971,7 @@ async function pump() {
 		if (kind === 'view' && activeView(task)) state.inflight = null;
 		if (kind === 'view') viewHooks.failed?.(task);
 		if (task.epoch === state.epoch) {
-			status(error.message);
+			showStatus(error.message);
 			if (kind === 'open') {
 // A remembered image that no longer opens is not tried at every start.
 				if (task.restored) forgetImage();
@@ -1145,6 +1150,7 @@ $('make-gallery').addEventListener('click', async () => {
 });
 // Real-valued generator fields: element, request parameter, config key, and
 // display scale (fractions are edited as percentages).
+/** @type {[string, string, string, number][]} */
 const generateReals = [
 	['generate-z-step', 'z_step', 'z_step', 1], ['generate-focus', 'focus', 'focus', 100],
 	['generate-nucleus', 'nucleus', 'nucleus', 1], ['generate-spacing', 'spacing', 'spacing', 1],
@@ -1254,12 +1260,12 @@ async function pollGenerate() {
 	const progress = await (await api('/api/generate')).json();
 	if (progress.total) { $('generate-progress').max = progress.total; $('generate-progress').value = progress.done; }
 	const untiled = isUntiledImage(progress.path);
-	status(`Generating ${progress.path} · ${progress.done} / ${progress.total || '…'} ${untiled ? 'strips' : 'tiles'}`);
+	showStatus(`Generating ${progress.path} · ${progress.done} / ${progress.total || '…'} ${untiled ? 'strips' : 'tiles'}`);
 	if (progress.running) { setTimeout(() => pollGenerate().catch(failGenerate), 250); return; }
 	setGenerating(false);
 	if (progress.error) { failGenerate(new Error(progress.error)); return; }
 	$('generate-dialog').close();
-	status(`Generated ${progress.path}`);
+	showStatus(`Generated ${progress.path}`);
 // An untiled TIFF is not a slide: it opens through a gallery (Make gallery).
 	if (untiled) { await showFolder(state.folder); return; }
 	$('path').value = progress.path;
@@ -1269,7 +1275,7 @@ async function pollGenerate() {
 function failGenerate(error) {
 	setGenerating(false);
 	$('generate-error').textContent = error.message;
-	status(error.message);
+	showStatus(error.message);
 }
 
 $('generate').addEventListener('click', showGenerate);
@@ -1361,6 +1367,7 @@ function analyseMessage(progress) {
 }
 
 // The result as tables: [caption, rows], each row [label, value, share?].
+/** @returns {[string, string[][]][]} */
 function analyseTables(progress) {
 	const {stats} = progress;
 	const seconds = value => `${value.toFixed(2)} s`;
@@ -1418,7 +1425,7 @@ async function pollAnalyse() {
 		if (progress.total) { $('analyse-progress').max = progress.total; $('analyse-progress').value = progress.done; }
 		const step = `${progress.phase} ${progress.done} / ${progress.total || '…'}`;
 		$('analyse-phase').textContent = step;
-		status(`Analysing ${progress.path} · ${step}`);
+		showStatus(`Analysing ${progress.path} · ${step}`);
 		setTimeout(() => pollAnalyse().catch(failAnalyse), 500);
 		return;
 	}
@@ -1430,7 +1437,7 @@ async function pollAnalyse() {
 	showAnalyseResult(progress);
 	if (!$('analyse-dialog').open) $('analyse-dialog').showModal();
 	if (state.openOptions?.path === progress.path) reloadImage(message);
-	else status(message);
+	else showStatus(message);
 }
 
 function failAnalyse(error) {
@@ -1438,7 +1445,7 @@ function failAnalyse(error) {
 	$('analyse-progress').hidden = true;
 	$('analyse-phase').textContent = '';
 	$('analyse-error').textContent = error.message;
-	status(error.message.split('\n')[0]);
+	showStatus(error.message.split('\n')[0]);
 	if (!$('analyse-dialog').open) $('analyse-dialog').showModal();
 }
 
@@ -1529,7 +1536,7 @@ for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) mini.ad
 document.addEventListener('keydown', event => {
 	if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); showOpen(); return; }
 	if (event.key === 'Escape' && viewHooks.escape?.()) { event.preventDefault(); return; }
-	if ($('open-dialog').open || $('generate-dialog').open || $('analyse-dialog').open || !state.plane || state.opening || /INPUT|SELECT|TEXTAREA/.test(event.target.tagName)) return;
+	if ($('open-dialog').open || $('generate-dialog').open || $('analyse-dialog').open || !state.plane || state.opening || /INPUT|SELECT|TEXTAREA/.test(/** @type {HTMLElement} */ (event.target).tagName)) return;
 	const key = event.key.toLowerCase();
 	if (key === 'f') fit();
 	else if (key === '1') nativeSize();
@@ -1572,7 +1579,7 @@ async function start() {
 		if (!writable()) {
 			for (const id of ['generate', 'make-gallery']) Object.assign($(id), {disabled: true, title: remoteWriteRefused});
 		}
-		status('Ready · Open an image to begin');
+		showStatus('Ready · Open an image to begin');
 		resize();
 		showPendingReport();
 // An image named on the server's command line wins over this browser's last.
@@ -1581,6 +1588,6 @@ async function start() {
 		else if (remembered) restoreImage(remembered);
 		const running = state.config.analyse && await (await api('/api/analyse')).json();
 		if (running?.running) { setAnalysing(true); pollAnalyse().catch(failAnalyse); }
-	} catch (error) { status(error.message); $('connection').textContent = 'Connection unavailable'; }
+	} catch (error) { showStatus(error.message); $('connection').textContent = 'Connection unavailable'; }
 }
 start();

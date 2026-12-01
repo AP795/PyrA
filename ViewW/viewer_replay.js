@@ -1,6 +1,7 @@
 // PyrA Project, Git ap795/PyrA
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
+// @ts-check
 
 // Record / Stop / Replay, as in the desktop viewer. Record keeps every view
 // request this page sends (viewHooks.sent in viewer.js); Replay sends them again
@@ -76,7 +77,7 @@ async function checkRecording() {
 	if (!replay.recording?.requests.length || !state.image || replay.recording_) return;
 	const generation = state.generation;
 	try {
-		const answer = await (await api('/api/recording/check?' + new URLSearchParams({generation}), {method: 'POST',
+		const answer = await (await api('/api/recording/check?' + new URLSearchParams(/** @type {Record<string, any>} */ ({generation})), {method: 'POST',
 			body: recordingText(replay.recording)})).json();
 		if (check !== replay.check || state.opening || generation !== state.generation) return;
 		replay.fits = Boolean(answer.fits);
@@ -104,7 +105,7 @@ function startRecording() {
 		replay.recording.requests.push({x: request.x, y: request.y, width: request.width, height: request.height,
 			mpp: request.mpp, channel: entry.channel, z: entry.z, display: Boolean(entry.display)});
 	};
-	status('Recording · every view request is kept');
+	showStatus('Recording · every view request is kept');
 	updateReplayControls();
 // A frame of the current view, as the desktop viewer's Record asks for.
 	if (state.plane) dispatchView(haloRequest(viewRequest()));
@@ -114,7 +115,7 @@ function stopRecording(check = true) {
 	replay.recording_ = false;
 	viewHooks.sent = null;
 	saveRecording();
-	status(`Recorded ${replay.recording.requests.length} view requests`);
+	showStatus(`Recorded ${replay.recording.requests.length} view requests`);
 	if (check) checkRecording();
 }
 
@@ -177,7 +178,7 @@ async function startReplay() {
 	const run = {times: [], failed: 0, incomplete: 0, renderers: new Set()};
 	const started = performance.now();
 	for (let index = 0; index < recorded.length && !replay.cancel; ++index) {
-		status(`Replaying ${index + 1} / ${recorded.length}…`);
+		showStatus(`Replaying ${index + 1} / ${recorded.length}…`);
 		const {outcome, ms, renderer} = await replayView(recorded[index]);
 		if (renderer) run.renderers.add(renderer);
 		if (outcome === 'failed') ++run.failed;
@@ -190,18 +191,18 @@ async function startReplay() {
 	const renderer = run.renderers.size === 1 ? [...run.renderers][0] === 'browser' ? 'the browser client' : 'the server'
 		: run.renderers.size ? 'the browser client and the server' : 'none';
 	try {
-		const answer = await (await api('/api/recording/report', {method: 'POST', body: new URLSearchParams({
+		const answer = await (await api('/api/recording/report', {method: 'POST', body: new URLSearchParams(/** @type {Record<string, any>} */ ({
 			recorded: recorded.length, failed: run.failed, incomplete: run.incomplete, cancelled: cancelled ? 1 : 0,
 			wall_ms: performance.now() - started, times: run.times.join(','), source: replay.recording.source,
-			path: state.openOptions?.path || '', renderer})})).json();
+			path: state.openOptions?.path || '', renderer}))})).json();
 		showReport(answer.text, 'Replay report');
-		status(cancelled ? 'Replay cancelled' : 'Replay finished');
-	} catch (error) { status(error.message); }
+		showStatus(cancelled ? 'Replay cancelled' : 'Replay finished');
+	} catch (error) { showStatus(error.message); }
 	changed();
 }
 
 $('record').addEventListener('click', startRecording);
 $('stop').addEventListener('click', () => viewHooks.escape());
-$('replay').addEventListener('click', () => { startReplay().catch(error => status(error.message)); });
+$('replay').addEventListener('click', () => { startReplay().catch(error => showStatus(error.message)); });
 loadRecording();
 updateReplayControls();

@@ -65,5 +65,14 @@ elseif(BUILD_TESTING)
 			"${CMAKE_CURRENT_SOURCE_DIR}/web/pvue_view_test.cjs")
 		add_test(NAME pyra_pvue_settings COMMAND "${PYRA_NODE_EXECUTABLE}" --test
 			"${CMAKE_CURRENT_SOURCE_DIR}/web/pvue_settings_test.cjs")
+		# The page scripts against web/pvue_types.d.ts, when TypeScript is installed
+		# (npm install -g typescript); nothing is emitted.
+		find_program(PYRA_TSC_EXECUTABLE NAMES tsc.cmd tsc)
+		if(PYRA_TSC_EXECUTABLE)
+			add_test(NAME pyra_pvue_typecheck COMMAND "${PYRA_TSC_EXECUTABLE}" --pretty false
+				-p "${CMAKE_CURRENT_SOURCE_DIR}/web/jsconfig.json")
+			add_test(NAME pyra_pvue_worker_typecheck COMMAND "${PYRA_TSC_EXECUTABLE}" --pretty false
+				-p "${CMAKE_CURRENT_SOURCE_DIR}/web/jsconfig.worker.json")
+		endif()
 	endif()
 endif()

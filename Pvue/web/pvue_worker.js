@@ -1,6 +1,7 @@
 // PyrA Project, Git ap795/PyrA
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
+// @ts-check
 
 // Pvue's browser-client worker. PyrA's reader and Pvue's display rule, compiled
 // to WebAssembly (pvue_client.js, built from Pvue/wasm), hold a sister copy of
@@ -39,14 +40,26 @@ const kStatusIncomplete = 6;
 // Pvue.PvueClient) and is loaded at once, as the worker starts.
 const kClientUrl = new URL(self.location.href).searchParams.get('client') || 'pvue_client.js';
 
+/**
+ * The open slide: its open task and what the worker keeps for it.
+ * @typedef {Extract<PvueWorkerTask, {type: 'open'}> & {headers: Record<string, string>,
+ *   latest: Partial<Record<PvueLane, number>>, abort: AbortController,
+ *   opening?: Promise<PvueComposite[] | undefined>}} WorkerSlide
+ */
+
+/** @type {PvueClientModule | null} */
 let module = null;
+/** @type {WorkerSlide | null} */
 let session = null;
+/** @type {Promise<unknown>} */
 let exclusive = Promise.resolve();
 
+/** @param {string} template @param {Record<string, string | number>} values */
 function fill(template, values) {
 	return template.replace(/\{(\w+)\}/g, (match, key) => key in values ? encodeURIComponent(values[key]) : match);
 }
 
+/** @param {WorkerSlide} slide @param {string} path */
 async function api(slide, path) {
 	const response = await fetch(path, {headers: slide.headers, signal: slide.abort.signal});
 	if (!response.ok) throw new Error(`${path.split('?')[0]}: server returned ${response.status}`);
@@ -55,6 +68,7 @@ async function api(slide, path) {
 
 function clientError() { return module.UTF8ToString(module._pvue_client_error()); }
 
+/** @template T @param {Uint8Array} bytes @param {(pointer: number) => T} action @returns {T} */
 function withBytes(bytes, action) {
 	const pointer = module._malloc(Math.max(1, bytes.length));
 	module.HEAPU8.set(bytes, pointer);
@@ -62,6 +76,7 @@ function withBytes(bytes, action) {
 }
 
 // Runs `task` alone: a render pass with the fetches it starts.
+/** @template T @param {() => T | Promise<T>} task @returns {Promise<T>} */
 function alone(task) {
 	const run = exclusive.then(task);
 	exclusive = run.catch(() => {});
@@ -75,19 +90,22 @@ function alone(task) {
 // app's browser pane starts none) would leave it pending, so the start is
 // bounded and its outcome posted: 'started', or 'start-failed' with the reason.
 const kStartTimeoutMs = 20000;
+/** @type {Promise<PvueClientModule>} */
 let ready;
 if (self.crossOriginIsolated !== false) {
 	importScripts(kClientUrl);
 	ready = Promise.race([createPvueClient({mainScriptUrlOrBlob: kClientUrl}),
-		new Promise((_, reject) => setTimeout(() => reject(new Error(
-			`its decode threads did not start within ${kStartTimeoutMs / 1000} s`)), kStartTimeoutMs))]);
+		/** @type {Promise<never>} */ (new Promise((_, reject) => setTimeout(() => reject(new Error(
+			`its decode threads did not start within ${kStartTimeoutMs / 1000} s`)), kStartTimeoutMs)))]);
 } else
 	ready = Promise.reject(new Error('the page is not cross-origin isolated'));
-ready.then(client => postMessage({type: 'started', icc: Boolean(client._pvue_client_icc_supported?.())}),
-	error => postMessage({type: 'start-failed', message: error.message}));
+ready.then(client => postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'started',
+	icc: Boolean(client._pvue_client_icc_supported?.())})),
+	error => postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'start-failed', message: error.message})));
 
 // The slide's distinct channel composites (pyra::pvue::display_composites):
 // [{reference, planes: [r, g, b]}].
+/** @returns {PvueComposite[]} */
 function composites() {
 	const base = module._pvue_client_composite_planes() >> 2;
 	return Array.from({length: module._pvue_client_composite_count()}, (_, i) => {
@@ -96,6 +114,7 @@ function composites() {
 	});
 }
 
+/** @param {WorkerSlide} slide */
 async function open(slide) {
 	module = await ready;
 	if (session !== slide) return;
@@ -108,6 +127,7 @@ async function open(slide) {
 	return composites();
 }
 
+/** @param {WorkerSlide} slide @param {PvueView} request */
 function current(slide, request) {
 	return slide === session && request.id === slide.latest[request.lane || 'view'];
 }
@@ -127,8 +147,14 @@ void main() {
 	vec4 texel = texelFetch(frame, ivec2(int(gl_FragCoord.x), size.y - 1 - int(gl_FragCoord.y)), 0);
 	color = vec4(texel.rgb * texel.a, texel.a);
 }`;
+/**
+ * @typedef {{canvas: OffscreenCanvas, gl: WebGL2RenderingContext, width: number, height: number,
+ *   maxSize: number, shared: boolean}} FrameUploader
+ */
+/** @type {FrameUploader | null | undefined} */
 let uploader;
 
+/** @returns {FrameUploader | null} */
 function makeUploader() {
 	if (typeof OffscreenCanvas !== 'function') return null;
 	const canvas = new OffscreenCanvas(1, 1);
@@ -136,7 +162,8 @@ function makeUploader() {
 		stencil: false, preserveDrawingBuffer: false});
 	if (!gl) return null;
 	const program = gl.createProgram();
-	for (const [type, source] of [[gl.VERTEX_SHADER, kFrameVertexShader], [gl.FRAGMENT_SHADER, kFrameFragmentShader]]) {
+	for (const [type, source] of /** @type {[number, string][]} */ ([[gl.VERTEX_SHADER, kFrameVertexShader],
+		[gl.FRAGMENT_SHADER, kFrameFragmentShader]])) {
 		const shader = gl.createShader(type);
 		gl.shaderSource(shader, source);
 		gl.compileShader(shader);
@@ -153,6 +180,7 @@ function makeUploader() {
 
 // The frame `bytes` (RGBA8, width x height) as an ImageBitmap, or null when the
 // pixels must go instead. A lost context is dropped; the next frame makes another.
+/** @param {Uint8Array} bytes @param {number} width @param {number} height @returns {ImageBitmap | null} */
 function uploadFrame(bytes, width, height) {
 	if (bytes.length !== width * height * 4) return null;
 	if (uploader?.gl.isContextLost()) { uploader = undefined; return null; }
@@ -166,6 +194,7 @@ function uploadFrame(bytes, width, height) {
 		gl.viewport(0, 0, width, height);
 		Object.assign(uploader, {width, height});
 	}
+	/** @param {Uint8Array} source */
 	const upload = source => gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, source);
 // A browser refusing a view of shared memory gets a copy, from then on.
 	if (uploader.shared) {
@@ -181,30 +210,38 @@ function uploadFrame(bytes, width, height) {
 
 // A frame message's image, {bitmap} or {pixels}, and its transfer list. `bytes`
 // is a view of the frame; `owned` when its buffer is the worker's own to give.
+/**
+ * @param {WorkerSlide} slide @param {Uint8Array} bytes @param {number} width @param {number} height
+ * @param {boolean} owned @returns {{image: {bitmap?: ImageBitmap, pixels?: ArrayBuffer}, transfer: Transferable[]}}
+ */
 function frameImage(slide, bytes, width, height, owned) {
 	const bitmap = slide.bitmaps === false ? null : uploadFrame(bytes, width, height);
 	if (bitmap) return {image: {bitmap}, transfer: [bitmap]};
-	const pixels = owned ? bytes : bytes.slice();
-	return {image: {pixels: pixels.buffer}, transfer: [pixels.buffer]};
+// Owned bytes are a fetched body and a slice is a copy: neither is shared memory.
+	const pixels = /** @type {ArrayBuffer} */ ((owned ? bytes : bytes.slice()).buffer);
+	return {image: {pixels}, transfer: [pixels]};
 }
 
+/** @param {number} width @param {number} height */
 function clientFrameBytes(width, height) {
 	const pointer = module._pvue_client_pixels();
 	return module.HEAPU8.subarray(pointer, pointer + width * height * 4);
 }
 
 // Fetch a view the server renders as lossless HTJ2K or raw RGBA.
+/** @param {WorkerSlide} slide @param {PvueView} request */
 async function serverRender(slide, request) {
 	await slide.opening;
 	if (!current(slide, request)) return;
-	const params = new URLSearchParams({generation: slide.generation, plane: request.plane,
+	const params = new URLSearchParams(/** @type {Record<string, any>} */ ({generation: slide.generation, plane: request.plane,
 		display: Boolean(request.display), icc: request.icc ? '1' : '0', x: request.x,
-		y: request.y, width: request.width, height: request.height, mpp: request.mpp, encoding: 'htj2k'});
+		y: request.y, width: request.width, height: request.height, mpp: request.mpp, encoding: 'htj2k'}));
 	const response = await api(slide, `${fill(slide.urls.render, {generation: slide.generation})}?${params}`);
 	const body = new Uint8Array(await response.arrayBuffer());
 	if (!current(slide, request)) return;
 	let width = Number(response.headers.get('X-Pyra-Width'));
 	let height = Number(response.headers.get('X-Pyra-Height'));
+	/** @type {Uint8Array} */
 	let frame = body;
 	const started = performance.now();
 	const decoded = response.headers.get('X-Pyra-Encoding') === 'htj2k';
@@ -216,12 +253,16 @@ async function serverRender(slide, request) {
 		frame = clientFrameBytes(width, height);
 	}
 	const {image, transfer} = frameImage(slide, frame, width, height, !decoded);
-	postMessage({type: 'frame', generation: slide.generation, request, width, height, ...image,
-		complete: response.headers.get('X-Pyra-Incomplete') !== '1', server: true,
+	postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'frame', generation: slide.generation, request, width, height,
+		...image, complete: response.headers.get('X-Pyra-Incomplete') !== '1', server: true,
 		ms: Number(response.headers.get('X-Pyra-Render-Ms')),
-		decodeMs: performance.now() - started, tiles: 0, bytes: body.length}, transfer);
+		decodeMs: performance.now() - started, tiles: 0, bytes: body.length}), transfer);
 }
 
+/**
+ * @typedef {{tiles: number, bytes: number, ms: number}} RenderStats
+ */
+/** @param {WorkerSlide} slide @param {PvueView} request @param {[number, number][]} ids @param {RenderStats} stats */
 async function fetchTiles(slide, request, ids, stats) {
 	const bodies = new Array(ids.length);
 	let next = 0;
@@ -244,6 +285,7 @@ async function fetchTiles(slide, request, ids, stats) {
 	stats.tiles += ids.length;
 }
 
+/** @returns {[number, number][]} */
 function missingTiles() {
 	const count = module._pvue_client_take_missing(kMissingBatch);
 	if (count < 0) throw new Error(clientError());
@@ -252,6 +294,7 @@ function missingTiles() {
 }
 
 // One pass: post the terminal frame, or fetch the tiles needed for another pass.
+/** @param {WorkerSlide} slide @param {PvueView} request @param {RenderStats} stats @param {boolean} last */
 async function pass(slide, request, stats, last) {
 	const started = performance.now();
 	const status = request.display
@@ -267,8 +310,8 @@ async function pass(slide, request, stats, last) {
 		const width = module._pvue_client_width();
 		const height = module._pvue_client_height();
 		const {image, transfer} = frameImage(slide, clientFrameBytes(width, height), width, height, false);
-		postMessage({type: 'frame', generation: slide.generation, request, width, height, ...image,
-			complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}, transfer);
+		postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'frame', generation: slide.generation, request, width, height,
+			...image, complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}), transfer);
 		return true;
 	}
 	while (missing.length && current(slide, request)) {
@@ -279,6 +322,7 @@ async function pass(slide, request, stats, last) {
 	return false;
 }
 
+/** @param {WorkerSlide} slide @param {PvueView} request */
 async function render(slide, request) {
 	await slide.opening;
 	const stats = {tiles: 0, bytes: 0, ms: 0};
@@ -290,6 +334,7 @@ async function render(slide, request) {
 
 // The client's caches, {compressed: {bytes, cap, held, hits, misses}, decoded: {...}};
 // empty before the module is ready or a slide is open.
+/** @returns {PvueCacheUsage} */
 function cacheUsage() {
 	const pointer = module?._pvue_client_cache?.();
 	if (!pointer) return {};
@@ -306,17 +351,20 @@ function cacheUsage() {
 // A failure while rendering a plane - a tile whose codec this build lacks, even
 // one only reached while storing it - is the plane's (or the composite's): the
 // page shows it another way.
-onmessage = event => {
+onmessage = (/** @type {MessageEvent<PvueWorkerTask>} */ event) => {
 	const task = event.data;
 	if (task.type === 'open') {
 		session?.abort.abort();
+		/** @type {WorkerSlide} */
 		const slide = {...task, headers: task.headers || {}, latest: {}, abort: new AbortController()};
 		session = slide;
 		slide.opening = alone(() => open(slide));
 		slide.opening.then(found => {
-			if (slide === session) postMessage({type: 'opened', generation: slide.generation, composites: found});
+			if (slide === session) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'opened', generation: slide.generation,
+				composites: found}));
 		}, error => {
-			if (slide === session) postMessage({type: 'error', generation: slide.generation, plane: -1, message: error.message});
+			if (slide === session) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'error', generation: slide.generation,
+				plane: -1, message: error.message}));
 		});
 		return;
 	}
@@ -329,20 +377,23 @@ onmessage = event => {
 		slide.latest[lane] = request.id;
 		const server = task.type === 'server';
 		(server ? serverRender(slide, request) : render(slide, request)).catch(error => {
-			if (current(slide, request)) postMessage({type: 'error', generation: slide.generation,
-				plane: request.plane, display: Boolean(request.display), lane, request, server, message: error.message});
+			if (current(slide, request)) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'error',
+				generation: slide.generation, plane: request.plane, display: Boolean(request.display), lane, request, server,
+				message: error.message}));
 		});
 	} else if (task.type === 'cache') {
 		slide.opening.then(() => {
-			if (slide === session) postMessage({type: 'cache', generation: slide.generation, ...cacheUsage()});
+			if (slide === session) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'cache', generation: slide.generation,
+				...cacheUsage()}));
 		}).catch(() => {});
 	} else if (task.type === 'clear') {
 		slide.opening.then(() => alone(() => {
 			if (slide !== session) return;
 			if (module?._pvue_client_clear?.(task.caches) !== kStatusOk) throw new Error(clientError());
-			postMessage({type: 'cache', generation: slide.generation, ...cacheUsage()});
+			postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'cache', generation: slide.generation, ...cacheUsage()}));
 		})).catch(error => {
-			if (slide === session) postMessage({type: 'clear-failed', generation: slide.generation, message: error.message});
+			if (slide === session) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'clear-failed',
+				generation: slide.generation, message: error.message}));
 		});
 	}
 };

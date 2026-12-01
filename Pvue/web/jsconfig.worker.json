@@ -1,0 +1,13 @@
+{
+	"//": "Type check of pvue_worker.js in a worker's global scope: tsc -p Pvue/web/jsconfig.worker.json (nothing emitted).",
+	"compilerOptions": {
+		"allowJs": true,
+		"checkJs": true,
+		"noEmit": true,
+		"target": "es2022",
+		"lib": ["es2022", "webworker"],
+		"skipLibCheck": true,
+		"strict": false
+	},
+	"files": ["pvue_types.d.ts", "pvue_worker.js"]
+}

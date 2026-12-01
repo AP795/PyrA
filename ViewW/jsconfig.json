@@ -1,0 +1,13 @@
+{
+	"//": "Type check of ViewW's page scripts: tsc -p ViewW/jsconfig.json (nothing emitted). Pvue's scripts are checked by Pvue/web/jsconfig.json; their global comes from pvue_types.d.ts.",
+	"compilerOptions": {
+		"allowJs": true,
+		"checkJs": true,
+		"noEmit": true,
+		"target": "es2022",
+		"lib": ["es2022", "dom", "dom.iterable"],
+		"skipLibCheck": true,
+		"strict": false
+	},
+	"files": ["../Pvue/web/pvue_types.d.ts", "viewer.js", "viewer_replay.js"]
+}

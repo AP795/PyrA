@@ -53,6 +53,17 @@ calls it in C++. ViewW gets it one of two ways:
   states its input and the exact result, so a change to one side fails the
   other's suite. The slide report keeps its reference sequence the same way.
 
+The page scripts stay plain JavaScript, served and embedded as written, and are
+type-checked against `web/pvue_types.d.ts`: the shapes of views, the worker's
+messages both ways, the WebAssembly exports, `settings_json()` and
+`nav_limits_json()`, and the `Pvue` global, which each script's export object
+must satisfy. `tsc` (`npm install -g typescript`) reads `web/jsconfig.json` (page
+scripts) and `web/jsconfig.worker.json` (the worker: the DOM and worker
+libraries exclude each other) and emits nothing; CTest runs both
+(`pyra_pvue_typecheck`, `pyra_pvue_worker_typecheck`) where `tsc` is found.
+The checker sees only the JavaScript side, so a change to a C++ producer named
+in `pvue_types.d.ts` is mirrored there by hand.
+
 Figures shown as text are rounded half up in integer arithmetic on both sides,
 so the digits match whatever the language's own rounding.
 

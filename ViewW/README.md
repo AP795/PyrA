@@ -106,7 +106,9 @@ out/build/linux-web/install/bin/PyrA_Web_Viewer --root /data/images
 The helper builds the codecs and a static DCMTK 3.7.0 subset, then enables
 HTJ2K and DICOM, runs CTest, and installs the viewer. It works offline with
 GCC 13 or a newer C++20 toolchain, CMake 3.20 or newer, Make and Bash.
-Node enables the JavaScript tests. Python 3 and numpy enable the bridge
+Node enables the JavaScript tests; TypeScript's `tsc`, where installed, adds
+the type checks of the page scripts (`pyra_web_typecheck`, `jsconfig.json`,
+against `../Pvue/web/pvue_types.d.ts`). Python 3 and numpy enable the bridge
 tests. Pass a build directory as the script's only argument to use a
 different output location. See [codec coverage](../Deps/README.md).
 To open a DICOM slide, select one of its `.dcm` files.

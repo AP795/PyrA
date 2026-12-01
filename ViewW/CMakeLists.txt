@@ -98,6 +98,11 @@ if(BUILD_TESTING)
 	if(PYRA_NODE_EXECUTABLE)
 		add_test(NAME pyra_web_navigation COMMAND "${PYRA_NODE_EXECUTABLE}" --test
 			"${CMAKE_CURRENT_SOURCE_DIR}/viewer_test.cjs")
+		find_program(PYRA_TSC_EXECUTABLE NAMES tsc.cmd tsc)
+		if(PYRA_TSC_EXECUTABLE)
+			add_test(NAME pyra_web_typecheck COMMAND "${PYRA_TSC_EXECUTABLE}" --pretty false
+				-p "${CMAKE_CURRENT_SOURCE_DIR}/jsconfig.json")
+		endif()
 	endif()
 	add_executable(pyra_web_server_test web_server_test.cpp)
 	target_link_libraries(pyra_web_server_test PRIVATE pyra_web_support)

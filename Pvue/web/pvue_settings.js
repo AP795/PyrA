@@ -1,6 +1,7 @@
 // PyrA Project, Git ap795/PyrA
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
+// @ts-check
 
 // Pvue's Settings dialog for a browser viewer (ViewW, WSIA's web viewer): the
 // <dialog id="settings-dialog"> markup, built from the texts and bounds a server
@@ -17,9 +18,10 @@
 
 'use strict';
 
-(function (global) {
+(function (/** @type {{Pvue: Partial<PvueApi>}} */ global) {
 
 // A cache column's rows: text key, field, input kind.
+/** @type {[string, string, 'number' | 'select' | 'checkbox'][]} */
 const kCacheRows = [
 	['tbf', 'tbf', 'number'],
 	['pbf', 'pbf', 'number'],
@@ -28,6 +30,7 @@ const kCacheRows = [
 	['reset_pbf', 'reset-pbf', 'checkbox']
 ];
 
+/** @param {unknown} text */
 const escapeHtml = text => String(text).replace(/[&<>"']/g, c =>
 	({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
 
@@ -38,7 +41,9 @@ const escapeHtml = text => String(text).replace(/[&<>"']/g, c =>
 // - fields: [{id, kind: 'checkbox'|'number'|'select', label, hint, step,
 //   options: [{value, label}], hidden}] below it; a label or hint is a text key,
 //   or the text itself where settings_json() has no such key.
+/** @param {PvueSettingsLimits} settings @param {PvueSettingsLayout} layout */
 function settingsDialogHtml(settings, layout) {
+	/** @param {string} key */
 	const text = key => escapeHtml(settings.texts[key] ?? key);
 	const parts = ['<form id="settings-form">',
 		`<div class="dialog-heading"><h1>${text('title')}</h1><button type="button" id="settings-close" aria-label="Close">×</button></div>`];
@@ -89,14 +94,19 @@ function settingsDialogHtml(settings, layout) {
 // The dialog's values: {columns: {key: {tbf, pbf, type, resetTbf, resetPbf}},
 // fields: {id: checked | number | value}}. `$` finds an element by id; a reset
 // counts only while enabled.
+/** @param {PvueLookup} $ @param {PvueSettingsLayout} layout @returns {PvueSettingsRead} */
 function readSettings($, layout) {
+	/** @type {PvueSettingsRead['columns']} */
 	const columns = {};
 	for (const column of layout.columns ?? []) {
+		/** @param {string} name */
 		const field = name => $(`settings-${column.key}-${name}`);
+		/** @param {string} name */
 		const reset = name => Boolean(field(name).checked && !field(name).disabled);
 		columns[column.key] = {tbf: Number(field('tbf').value), pbf: Number(field('pbf').value),
 			type: Number(field('type').value), resetTbf: reset('reset-tbf'), resetPbf: reset('reset-pbf')};
 	}
+	/** @type {PvueSettingsRead['fields']} */
 	const fields = {};
 	for (const field of layout.fields ?? []) {
 		const element = $(`settings-${field.id}`);
@@ -109,6 +119,7 @@ function readSettings($, layout) {
 // Fills a cache column: `values` {tbf, pbf, type}, `maxMiB` for both sizes,
 // resets unchecked and enabled only with `resets`; `disabled` with `title` turns
 // the whole column off (a browser client that does not run, say).
+/** @param {PvueLookup} $ @param {string} key @param {PvueCacheChoice} values @param {PvueFillOptions} options */
 function fillCacheColumn($, key, values, {maxMiB, resets = true, disabled = false, title = ''} = {}) {
 	for (const name of ['tbf', 'pbf', 'type']) {
 		const element = $(`settings-${key}-${name}`);
@@ -125,6 +136,8 @@ function fillCacheColumn($, key, values, {maxMiB, resets = true, disabled = fals
 	}
 }
 
-global.Pvue = Object.assign(global.Pvue || {}, {settingsDialogHtml, readSettings, fillCacheColumn});
+// pvue_view.js defined the rest.
+global.Pvue = Object.assign(global.Pvue || {}, /** @satisfies {PvueSettingsApi} */ ({settingsDialogHtml, readSettings,
+	fillCacheColumn}));
 
 })(typeof globalThis !== 'undefined' ? globalThis : this);
