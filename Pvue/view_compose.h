@@ -28,6 +28,21 @@ inline constexpr bool kIccSupported = false;
 // The property a gallery slide carries (one image per tile, Core/gallery.*).
 inline constexpr std::string_view kGalleryProperty = "gallery.members";
 
+// The reader properties PyrA's browser client reads. A host sharing a slide with
+// browsers may send only these (serialize_remote_geometry's filter); the rest -
+// scanner, container and study identifiers - stay on the server.
+inline constexpr std::array<std::string_view, 3> kClientPropertyKeys = {
+	kGalleryProperty, "pyra.z-unit", "pyra.default-plane-index" };
+
+
+[[nodiscard]] constexpr bool client_property ( std::string_view key )
+{
+	for (const auto client_key : kClientPropertyKeys)
+		if (key == client_key)
+			return true;
+	return false;
+}
+
 
 // What the display rule needs to know of a plane.
 struct PlaneDesc {

@@ -464,7 +464,7 @@ static bool read_icc_metadata ( BlobReader &reader, Ppyr &pyramid )
 
 
 bool serialize_remote_geometry ( const Ppyr &pyramid, std::vector<uint8_t> *out,
-	std::string *error )
+	std::string *error, const RemotePropertyFilter &keep )
 {
 	if (!out)
 		return fail( error, "Geometry output is null" );
@@ -478,8 +478,11 @@ bool serialize_remote_geometry ( const Ppyr &pyramid, std::vector<uint8_t> *out,
 	writer.put( pyramid.mrct.br.x ); writer.put( pyramid.mrct.br.y );
 	writer.put( pyramid.source_pixel_metric.x );
 	writer.put( pyramid.source_pixel_metric.y );
-	writer.put( (uint32_t)pyramid.properties.size() );
+	const auto kept = [&] ( const auto &property ) { return !keep || keep( property.key ); };
+	writer.put( (uint32_t)std::ranges::count_if( pyramid.properties, kept ) );
 	for (const auto &property : pyramid.properties) {
+		if (!kept( property ))
+			continue;
 		writer.put_string( property.key );
 		writer.put_string( property.value );
 	}

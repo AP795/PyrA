@@ -118,7 +118,7 @@ const state = {
 	config: null, image: null, views: [], plane: null, zPlanes: [], generation: 0, epoch: 0,
 	x: 0, y: 0, mpp: 1, frame: null, inflight: null, overview: null, halo: 0,
 	busy: false, opening: false, generating: false, analysing: false, openOptions: null, notice: null,
-	pendingOpen: null, pendingOverview: null, pendingRender: null, nextViewId: 0, overscanFailedMpp: null,
+	pendingOpen: null, pendingOverview: null, pendingRender: null, nextViewId: 0, haloFailure: null,
 	drag: null, miniDrag: false, folder: '', folderRequest: 0, timer: null
 };
 
@@ -303,10 +303,10 @@ function setupSidePanel() {
 	});
 }
 
-// A new halo applies at once: frames of another halo no longer serve (servesView).
+// A new halo applies at once: frames of another halo no longer serve (servesView),
+// and a halo failure of another halo no longer applies (Pvue.viewRequest).
 function haloChanged() {
 	state.halo = haloPercent($('halo').value);
-	state.overscanFailedMpp = null;
 	$('halo').value = state.halo;
 	try { globalThis.localStorage?.setItem(kHaloStorageKey, String(state.halo)); } catch (_) { /* Storage blocked. */ }
 	if (state.plane) changed();
@@ -344,10 +344,10 @@ function restoreImage(options) {
 	requestOpen($('backend').value, true);
 }
 
-// The view plus its halo band, capped per axis at the raster edge limit.
+// The view plus its halo band, capped per axis at the raster edge limit; the
+// view alone where a halo frame came back incomplete at this mpp and halo.
 function haloRequest(view) {
-	return state.overscanFailedMpp === view.mpp ? {...view, halo: state.halo}
-		: Pvue.haloRequest(view, state.halo, state.config.max_edge);
+	return Pvue.viewRequest(view, state.halo, state.config.max_edge, state.haloFailure);
 }
 
 // The shown complete frame or the request in flight already serves the view.
@@ -666,12 +666,11 @@ function presentView(bitmap, request, complete, renderer, width, height, renderM
 		return;
 	}
 	if (active) state.inflight = null;
-	if (!complete && active && request.replay === undefined && request.halo > 0 &&
-		state.overscanFailedMpp !== request.mpp) {
+	if (!complete && active && request.replay === undefined && request.halo > 0) {
 		const view = viewRequest();
-		if (view.mpp === request.mpp && (request.width > view.width || request.height > view.height)) {
+		if (Pvue.haloRetry(request, view)) {
 			bitmap.close();
-			state.overscanFailedMpp = view.mpp;
+			state.haloFailure = {mpp: view.mpp, halo: request.halo};
 			cancelRenderTimer();
 			dispatchView(haloRequest(view));
 			return;
@@ -848,7 +847,7 @@ function selectPlane(preserveView = false) {
 	updateZSlider();
 	++state.epoch;
 	state.pendingRender = state.inflight = null;
-	state.overscanFailedMpp = null;
+	state.haloFailure = null;
 	state.frame?.bitmap.close();
 	state.overview?.close();
 	state.frame = state.overview = null;

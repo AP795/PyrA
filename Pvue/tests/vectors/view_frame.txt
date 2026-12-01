@@ -27,6 +27,21 @@ served -28 -78 896 736 1 100 -20 640 480 1 -> 0
 served 100 50 640 480 1 100 50 640 480 1 -> 1
 served 100 50 640 480 1 101 50 640 480 1 -> 0
 #
+# retry <incomplete frame x y w h mpp> <view x y w h mpp> -> 1|0
+# Only a frame larger than the view (a halo band) is retried as the bare view.
+retry -28 -78 896 736 1 100 50 640 480 1 -> 1
+retry 0 -1000 5000 2100 1 0 0 5000 100 1 -> 1
+retry 110 50 640 480 1 100 50 640 480 1 -> 0
+retry 100 50 640 480 1 100 50 640 480 1 -> 0
+retry -28 -78 896 736 1 100 50 640 480 2 -> 0
+#
+# request <view x y w h mpp> <halo %> <max edge> <failed mpp|-> <failed halo|-> -> <x y w h>
+# The view alone where a halo frame failed at its mpp and halo, else its halo view.
+request 100 50 640 480 1 20 4096 - - -> -28 -78 896 736
+request 100 50 640 480 1 20 4096 1 20 -> 100 50 640 480
+request 100 50 640 480 1 20 4096 2 20 -> -28 -78 896 736
+request 100 50 640 480 1 20 4096 1 10 -> -28 -78 896 736
+#
 # overview <bounds x y w h> <overview edge> -> <mpp>
 overview 0 0 51200 25600 256 -> 200
 overview 10 20 1000 3000 256 -> 11.71875

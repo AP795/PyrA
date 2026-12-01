@@ -125,7 +125,7 @@ private:
 	std::optional<RenderRequest> active_request_;
 	std::optional<RenderRequest> displayed_request_;
 	std::optional<RenderRequest> latest_view_;
-	std::optional<double> overscan_failed_mpp_;
+	std::optional<pyra::pvue::HaloFailure> halo_failure_;
 	std::size_t recorded_count_ = 0;
 	bool recording_fits_ = true;	// the held recording fits the open slide (Replay)
 // The saved recording until a slide opens and takes it (a failed startup open

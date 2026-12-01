@@ -39,6 +39,22 @@ bool view_served ( const ViewRect &frame, const ViewRect &view )
 }
 
 
+bool halo_retry ( const ViewRect &incomplete, const ViewRect &view )
+{
+	return incomplete.mpp == view.mpp &&
+		( incomplete.width_um > view.width_um || incomplete.height_um > view.height_um );
+}
+
+
+ViewRect view_request ( const ViewRect &view, int halo_percent, const std::optional<HaloFailure> &failure,
+	uint32_t max_edge )
+{
+	if (failure && failure->mpp == view.mpp && failure->halo_percent == halo_percent)
+		return view;
+	return halo_view( view, halo_percent, max_edge );
+}
+
+
 ViewRect overview_view ( const ViewRect &bounds, uint32_t overview_edge )
 {
 	return { bounds.x_um, bounds.y_um, bounds.width_um, bounds.height_um,

@@ -52,14 +52,23 @@ pyra::pvue::ViewRect view_rect ( const RenderRequest &request )
 } // namespace
 
 
-RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent )
+RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent,
+	const std::optional<pyra::pvue::HaloFailure> &failure )
 {
 	if (!valid_render_request( view ))
 		return view;
-	const auto rect = pyra::pvue::halo_view( view_rect( view ), std::clamp( halo_percent, 0, kViewHaloMaxPercent ) );
+	const auto rect = pyra::pvue::view_request( view_rect( view ), std::clamp( halo_percent, 0, kViewHaloMaxPercent ),
+		failure );
 	auto prepared = view;
 	prepared.xywh = QRectF( rect.x_um, rect.y_um, rect.width_um, rect.height_um );
 	return prepared;
+}
+
+
+bool view_request_halo_retry ( const RenderRequest &incomplete, const RenderRequest &view )
+{
+	return valid_render_request( incomplete ) && valid_render_request( view ) &&
+		incomplete.plane == view.plane && pyra::pvue::halo_retry( view_rect( incomplete ), view_rect( view ) );
 }
 
 

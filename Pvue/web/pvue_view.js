@@ -45,6 +45,20 @@ function servesRect(frame, view) {
 		height: view.height + 2 * marginY, mpp: view.mpp});
 }
 
+// An incomplete frame is retried as the bare view: same mpp, and the frame was
+// larger than the view on some axis - it carried a halo band (halo_retry).
+function haloRetry(frame, view) {
+	return frame.mpp === view.mpp && (frame.width > view.width || frame.height > view.height);
+}
+
+// The request to render for `view`: the view alone where `failure` {mpp, halo}
+// (or null) names its mpp and `halo`, else haloRequest (view_request). The bare
+// request keeps the `halo` tag, so servesView still matches it.
+function viewRequest(view, halo, maxEdge, failure) {
+	if (failure && failure.mpp === view.mpp && failure.halo === halo) return {...view, halo};
+	return haloRequest(view, halo, maxEdge);
+}
+
 // The overview of a plane's bounds, its longest edge `overviewEdge` pixels (overview_view).
 function overviewRect(bounds, overviewEdge) {
 	return {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
@@ -497,6 +511,6 @@ class SlideReport {
 	}
 }
 
-global.Pvue = {haloRequest, coversRect, servesRect, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
+global.Pvue = {haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
 	nav, wheelNotches, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);

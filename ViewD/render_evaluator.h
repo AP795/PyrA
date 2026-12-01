@@ -8,6 +8,7 @@
 #include "pvue_view.h"
 #include "recording.h"
 #include "view_compose.h"
+#include "view_frame.h"
 
 #include <QImage>
 #include <QRectF>
@@ -38,8 +39,13 @@ struct CacheUsage {
 
 // Pvue's frame rules (view_frame.h) on the viewer's requests, which also name
 // their plane. GUI-owned prepared images are bounded by kMaxRenderEdge on both
-// axes; halo_percent is clamped to 0..kViewHaloMaxPercent.
-RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent );
+// axes; halo_percent is clamped to 0..kViewHaloMaxPercent. A `failure` at the
+// view's mpp and halo gives the view alone (pyra::pvue::view_request).
+RenderRequest prepare_view_request ( const RenderRequest &view, int halo_percent,
+	const std::optional<pyra::pvue::HaloFailure> &failure = {} );
+// An incomplete frame of the view's plane is retried as the bare view
+// (pyra::pvue::halo_retry).
+bool view_request_halo_retry ( const RenderRequest &incomplete, const RenderRequest &view );
 bool view_request_is_covered ( const RenderRequest &prepared, const RenderRequest &view );
 // True unless the prepared image still serves the view (pyra::pvue::view_served).
 bool view_request_needs_refresh ( const RenderRequest &prepared, const RenderRequest &view );

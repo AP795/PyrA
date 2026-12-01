@@ -301,6 +301,22 @@ test('test_pvue_frame_served_vectors', () => {
 		assert.equal(Pvue.servesRect(rectAt(input, 0), rectAt(input, 5)), output[0] !== 0, line);
 });
 
+test('test_pvue_frame_retry_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'retry'))
+		assert.equal(Pvue.haloRetry(rectAt(input, 0), rectAt(input, 5)), output[0] !== 0, line);
+});
+
+test('test_pvue_frame_request_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, words, input, output} of vectors('view_frame.txt', 'request')) {
+		const failure = words[7] === '-' ? null : {mpp: input[7], halo: input[8]};
+		const request = Pvue.viewRequest(rectAt(input, 0), input[5], input[6], failure);
+		assert.ok([request.x, request.y, request.width, request.height].every((value, i) => near(value, output[i])) &&
+			request.mpp === input[4] && request.halo === input[5], line);
+	}
+});
+
 test('test_pvue_frame_overview_vectors', () => {
 	const {Pvue} = pvue();
 	for (const {line, input, output} of vectors('view_frame.txt', 'overview')) {

@@ -8,14 +8,17 @@
 // its halo band), when a rendered frame still serves the view, and the
 // overview (minimap) request, and where the overview and a frame are drawn in a
 // view. The browser page has their JS twins in web/pvue_view.js
-// (Pvue.haloRequest, coversRect, servesRect, overviewRect, backdropRects,
-// placedRect); tests/vectors/view_frame.txt holds the cases both suites check.
+// (Pvue.haloRequest, coversRect, servesRect, haloRetry, viewRequest,
+// overviewRect, backdropRects, placedRect); tests/vectors/view_frame.txt holds
+// the cases both suites check.
 //
 // A rectangle says nothing of its plane: a caller compares planes (and
 // whatever else names a frame) itself.
 
 #include "pvue_view.h"
 #include "view_compose.h"
+
+#include <optional>
 
 namespace pyra::pvue {
 
@@ -33,6 +36,29 @@ bool view_covered ( const ViewRect &frame, const ViewRect &view );
 // half of the frame's actual halo on any side, so the next frame arrives before
 // the halo's edge comes into view. Without a halo, until the view leaves it.
 bool view_served ( const ViewRect &frame, const ViewRect &view );
+
+
+// A halo frame holds about twice the tiles of its view (20%): a tile cache too
+// small for it can leave it incomplete where the view alone would fit. The
+// viewer then renders the view alone and remembers the resolution and halo at
+// which that happened (HaloFailure), so that later views there are rendered
+// without a halo; another halo setting or resolution tries the halo again.
+struct HaloFailure {
+	double mpp = 0.0;
+	int halo_percent = 0;
+};
+
+
+// An incomplete frame is retried as the bare `view`: same mpp, and the frame
+// was larger than the view on some axis (it carried a halo band). A frame of
+// the view's own size failed for another reason than its halo.
+bool halo_retry ( const ViewRect &incomplete, const ViewRect &view );
+
+
+// The rectangle to render for `view`: the view alone where `failure` names its
+// mpp and `halo_percent`, else halo_view( view, halo_percent, max_edge ).
+ViewRect view_request ( const ViewRect &view, int halo_percent, const std::optional<HaloFailure> &failure,
+	uint32_t max_edge = kMaxRenderEdge );
 
 
 // The overview of a plane whose bounds are `bounds` (its mpp ignored): the

@@ -663,6 +663,32 @@ void test_view_halo_capped_at_max_edge ()
 }
 
 
+// After an incomplete halo frame the viewer renders the view alone, at that mpp
+// and halo only, and retries only frames that carried a halo band.
+void test_view_halo_failure_gives_bare_view ()
+{
+	const auto halo = pyra::test::kViewHaloDefaultPercent;
+	const auto failure = pyra::pvue::HaloFailure{ kHaloView.mpp, halo };
+	require( pyra::test::prepare_view_request( kHaloView, halo, failure ) == kHaloView,
+		"A failed halo was requested again at its resolution" );
+	require( pyra::test::prepare_view_request( kHaloView, 10, failure ) ==
+		pyra::test::prepare_view_request( kHaloView, 10 ), "Another halo setting did not try the halo again" );
+	auto zoomed = kHaloView;
+	zoomed.mpp *= 2;
+	require( pyra::test::prepare_view_request( zoomed, halo, failure ) == pyra::test::prepare_view_request( zoomed, halo ),
+		"Another resolution did not try the halo again" );
+	const auto prepared = pyra::test::prepare_view_request( kHaloView, halo );
+	auto shifted = kHaloView;
+	shifted.xywh.translate( 10, 0 );
+	auto other_plane = prepared;
+	other_plane.plane.zlevel = 2;
+	require( pyra::test::view_request_halo_retry( prepared, kHaloView ) &&
+		!pyra::test::view_request_halo_retry( shifted, kHaloView ) &&
+		!pyra::test::view_request_halo_retry( other_plane, kHaloView ),
+		"Retry was not limited to a halo frame of the view's plane" );
+}
+
+
 void test_render_evaluator_display_rgbx_and_lifetime ( const QString &path )
 {
 	auto evaluator = pyra::test::RenderEvaluator{};
@@ -811,6 +837,7 @@ int main ( int argc, char **argv )
 			test_view_refresh_falls_back_to_coverage_without_halo );
 		run( "test_view_halo_percent_sets_band", test_view_halo_percent_sets_band );
 		run( "test_view_halo_capped_at_max_edge", test_view_halo_capped_at_max_edge );
+		run( "test_view_halo_failure_gives_bare_view", test_view_halo_failure_gives_bare_view );
 		run( "test_render_evaluator_display_rgbx_and_lifetime", [&] {
 			test_render_evaluator_display_rgbx_and_lifetime( path );
 		} );

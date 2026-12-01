@@ -22,7 +22,7 @@ headers supply the composition rule (`compose_rgb_from_channels`,
 |---|---|
 | Display rule | `view_compose.h/.cpp`, `display_rgba.h` |
 | View limits and defaults | `pvue_view.h` |
-| Frame rules (halo, coverage, overview) | `view_frame.h/.cpp` |
+| Frame rules (halo, halo retry, coverage, overview) | `view_frame.h/.cpp` |
 | Navigation, minimap mapping, readouts | `view_nav.h/.cpp` |
 | Plane list | `view_entries.h/.cpp` |
 | Cache use and its panel text | `pvue_cache.h`, `cache_text.h/.cpp` |
@@ -45,7 +45,7 @@ calls it in C++. ViewW gets it one of two ways:
   the replay report (`recording`, `/api/recording/*`).
 - **As a JS twin in `web/pvue_view.js`,** for maths that runs on every pointer
   event, with or without the client: the frame rules (`Pvue.haloRequest`,
-  `coversRect`, `servesRect`, `overviewRect`), navigation (`Pvue.nav`), the
+  `coversRect`, `servesRect`, `haloRetry`, `viewRequest`, `overviewRect`), navigation (`Pvue.nav`), the
   readouts (`zoomText`, `resolutionText`, `positionText`) and the cache panel's
   text (`cacheText`, `cacheTitle`, `levelText`). Each twin is locked to its C++
   by one case file in `tests/vectors/` (`view_frame.txt`, `view_nav.txt`,
@@ -63,7 +63,8 @@ a wheel zooms about the mouse. The view stays between 64 device pixels per sourc
 pixel and the fit, or 1:1 for a plane smaller than the viewport. The viewport's
 edges stay on the plane; an axis along which the whole plane shows is centred
 (`nav_clamp`, `nav_constrain`). The WSIA viewers (wsia, wsia_web) navigate
-through the same functions; WSIA compiles `view_nav.cpp` and `view_recipe.cpp`.
+through the same functions, and the WSIA desktop minimap maps a point with
+`minimap_box` / `minimap_metric`; WSIA compiles `view_nav.cpp` and `view_recipe.cpp`.
 
 ## The display rule
 
@@ -112,7 +113,12 @@ where profiles come from, how the conversion works and what it excludes.
 A server feeds the client with two routes of its own naming and the constants
 of `pvue_http.h`:
 
-- the geometry blob (`pyra_get_geometry`, or Core's `serialize_remote_geometry`);
+- the geometry blob (`pyra_get_geometry`, or Core's `serialize_remote_geometry`).
+  Both carry every reader property, which ViewW's metadata panel lists. A server
+  sharing slides with browsers it does not fully trust passes
+  `pyra::pvue::client_property` (`view_compose.h`) as the serializer's filter.
+  The blob then carries only `kClientPropertyKeys`, the properties the client
+  reads, and scanner, container and study identifiers stay on the server;
 - one stored tile (`pyra_read_encoded_tile`, or `read_remote_tile`), an empty
   body for a sparse tile.
 
@@ -192,6 +198,16 @@ client.send({epoch, generation, plane, display: true, x, y, width, height, mpp})
 - `Pvue.haloRequest(view, halo, maxEdge)`, `Pvue.servesView` and
   `Pvue.needsRender` are the frame rules: a view plus its halo band, reused until
   half the halo is used up.
+- `Pvue.haloRetry(frame, view)` and `Pvue.viewRequest(view, halo, maxEdge,
+  failure)` (C++ `halo_retry`, `view_request`, `HaloFailure`) are the rule for an
+  incomplete halo frame. A halo frame holds about twice the tiles of its view,
+  so a tile cache too small for it may still hold the view alone. A viewer
+  retries an incomplete frame that was larger than its view as the view alone,
+  once, and remembers the mpp and halo at which it failed: later views there are
+  requested without a halo, and another zoom or halo setting tries the halo
+  again. A frame of the view's own size failed for another reason and is not
+  retried. ViewD, ViewW and WSIA Web use it; WSIA Web also forgets the failure
+  when its browser caches are reopened.
 - `Pvue.backdropRects(bounds, imageWidth, imageHeight, view)` and
   `Pvue.placedRect(frame, view)` (C++ `backdrop_rects`, `placed_rect`) say where
   a viewer draws: the low-resolution image of `bounds` under the frame, only its

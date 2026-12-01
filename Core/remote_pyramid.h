@@ -26,8 +26,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace priml {
@@ -38,11 +40,15 @@ inline constexpr uint32_t kRemoteGeometryVersion = 2;
 inline constexpr int kRemoteSyntheticTileEdge = 512;
 
 
+// Which reader properties a geometry blob carries; an empty filter keeps them all.
+using RemotePropertyFilter = std::function<bool ( std::string_view key )>;
+
+
 // The geometry blob of an open pyramid: levels, tile rectangles, pixel types,
-// colour hints, metric frame and properties. Little-endian, versioned by
-// kRemoteGeometryVersion.
+// colour hints, metric frame and the reader properties `keep` accepts (all by
+// default). Little-endian, versioned by kRemoteGeometryVersion.
 bool serialize_remote_geometry ( const Ppyr &pyramid, std::vector<uint8_t> *out,
-	std::string *error = nullptr );
+	std::string *error = nullptr, const RemotePropertyFilter &keep = {} );
 
 
 // The stored bytes of one tile as the client expects them: the loader's

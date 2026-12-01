@@ -8,6 +8,7 @@
 #include "vectors.h"
 #include "view_frame.h"
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -56,6 +57,29 @@ void test_view_frame_served_vectors ()
 {
 	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "served" ))
 		require( pyra::pvue::view_served( rect( v, 0 ), rect( v, 5 ) ) == ( v.result == "1" ), "failed: " + v.line );
+}
+
+
+void test_view_frame_retry_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "retry" ))
+		require( pyra::pvue::halo_retry( rect( v, 0 ), rect( v, 5 ) ) == ( v.result == "1" ), "failed: " + v.line );
+}
+
+
+void test_view_frame_request_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "request" )) {
+		auto failure = std::optional<pyra::pvue::HaloFailure>{};
+		if (v.words.at( 7 ) != "-")
+			failure = pyra::pvue::HaloFailure{ v.number( 7 ), int( v.number( 8 ) ) };
+		const auto request = pyra::pvue::view_request( rect( v, 0 ), int( v.number( 5 ) ), failure,
+			uint32_t( v.number( 6 ) ) );
+		const auto expected = v.results();
+		require( near( request.x_um, expected[0] ) && near( request.y_um, expected[1] ) &&
+			near( request.width_um, expected[2] ) && near( request.height_um, expected[3] ) &&
+			request.mpp == v.number( 4 ), "failed: " + v.line );
+	}
 }
 
 
@@ -110,6 +134,8 @@ bool run_view_frame_tests ()
 	passed &= run_case( "test_view_frame_halo_vectors", test_view_frame_halo_vectors );
 	passed &= run_case( "test_view_frame_covered_vectors", test_view_frame_covered_vectors );
 	passed &= run_case( "test_view_frame_served_vectors", test_view_frame_served_vectors );
+	passed &= run_case( "test_view_frame_retry_vectors", test_view_frame_retry_vectors );
+	passed &= run_case( "test_view_frame_request_vectors", test_view_frame_request_vectors );
 	passed &= run_case( "test_view_frame_overview_vectors", test_view_frame_overview_vectors );
 	passed &= run_case( "test_view_frame_backdrop_vectors", test_view_frame_backdrop_vectors );
 	passed &= run_case( "test_view_frame_placed_vectors", test_view_frame_placed_vectors );

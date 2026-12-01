@@ -436,7 +436,7 @@ void ViewerWindow::select_plane ( int index, bool preserve_view )
 	displayed_request_.reset();
 	active_request_.reset();
 	latest_view_.reset();
-	overscan_failed_mpp_.reset();
+	halo_failure_.reset();
 	minimap_->set_plane( plane.bounds );
 	viewport_->set_plane( plane.bounds, plane.native_mpp, preserve_view );
 	overview_loading_ = true;
@@ -563,7 +563,7 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 	displayed_request_.reset();
 	active_request_.reset();
 	latest_view_.reset();
-	overscan_failed_mpp_.reset();
+	halo_failure_.reset();
 	overview_loading_ = false;
 	pending_.reset();
 	debounce_.stop();
@@ -832,8 +832,7 @@ void ViewerWindow::schedule_render ()
 			QTimer::singleShot( 0, this, &ViewerWindow::smoke_frame );
 		return;
 	}
-	pending_ = overscan_failed_mpp_ && *overscan_failed_mpp_ == view.mpp
-		? view : prepare_view_request( view, halo_->value() );
+	pending_ = prepare_view_request( view, halo_->value(), halo_failure_ );
 	dispatch_render();
 }
 
@@ -860,11 +859,11 @@ void ViewerWindow::dispatch_render ()
 				cache_usage_->set_usage( usage );
 				sample_caches( usage );
 				recorded_count_ = count;
-				if (frame.incomplete && latest_view_ && frame.request.plane == latest_view_->plane &&
-					frame.request.mpp == latest_view_->mpp && frame.request.xywh != latest_view_->xywh) {
+				if (frame.incomplete && latest_view_ && view_request_halo_retry( frame.request, *latest_view_ )) {
 // Prefetch must not make a renderable visible view fail its working-set budget.
-// Retry the exact latest view once and retain that choice at this resolution.
-					overscan_failed_mpp_ = latest_view_->mpp;
+// Retry the exact latest view once and retain that choice at this resolution
+// and halo (pyra::pvue::HaloFailure).
+					halo_failure_ = pyra::pvue::HaloFailure{ latest_view_->mpp, halo_->value() };
 					pending_ = *latest_view_;
 					update_controls();
 					dispatch_render();
