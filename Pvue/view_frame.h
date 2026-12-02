@@ -8,8 +8,8 @@
 // its halo band), when a rendered frame still serves the view, and the
 // overview (minimap) request, and where the overview and a frame are drawn in a
 // view. The browser page has their JS twins in web/pvue_view.js
-// (Pvue.haloRequest, coversRect, servesRect, haloRetry, viewRequest,
-// overviewRect, backdropRects, placedRect); tests/vectors/view_frame.txt holds
+// (Pvue.rasterScale, rasterClip, haloRequest, coversRect, servesRect, haloRetry,
+// viewRequest, overviewRect, backdropRects, placedRect); tests/vectors/view_frame.txt holds
 // the cases both suites check.
 //
 // A rectangle says nothing of its plane: a caller compares planes (and
@@ -21,6 +21,20 @@
 #include <optional>
 
 namespace pyra::pvue {
+
+// Coarsen the raster by this factor to fit the edge limit. Callers give the
+// size in their chosen output pixels and round for their own raster grid.
+double raster_scale ( double width, double height, uint32_t max_edge = kMaxRenderEdge );
+
+
+struct RasterClip {
+	int x0, y0, x1, y1;
+};
+
+// Keep the part of the frame inside bounds, rounding the bounds outward to
+// half-open raster edges. An empty intersection keeps no pixels.
+std::optional<RasterClip> raster_clip ( const ViewRect &frame, int width, int height, const ViewRect &bounds );
+
 
 // The view plus a band of `halo_percent` of the view's raster width on every
 // side, capped per axis so that the raster stays within `max_edge` pixels. A

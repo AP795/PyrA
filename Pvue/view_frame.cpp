@@ -9,6 +9,31 @@
 
 namespace pyra::pvue {
 
+double raster_scale ( double width, double height, uint32_t max_edge )
+{
+	return std::max( { 1.0, width / max_edge, height / max_edge } );
+}
+
+
+std::optional<RasterClip> raster_clip ( const ViewRect &frame, int width, int height, const ViewRect &bounds )
+{
+	if (!( frame.mpp > 0 ) || !std::isfinite( frame.mpp ) || width <= 0 || height <= 0 ||
+		!( bounds.width_um > 0 && bounds.height_um > 0 ))
+	{
+		return std::nullopt;
+	}
+	const auto x0 = std::clamp( std::floor( ( bounds.x_um - frame.x_um ) / frame.mpp ), 0.0, double( width ) );
+	const auto y0 = std::clamp( std::floor( ( bounds.y_um - frame.y_um ) / frame.mpp ), 0.0, double( height ) );
+	const auto x1 = std::clamp( std::ceil( ( bounds.x_um + bounds.width_um - frame.x_um ) / frame.mpp ),
+		0.0, double( width ) );
+	const auto y1 = std::clamp( std::ceil( ( bounds.y_um + bounds.height_um - frame.y_um ) / frame.mpp ),
+		0.0, double( height ) );
+	if (!( x1 > x0 && y1 > y0 ))
+		return std::nullopt;
+	return RasterClip{ int( x0 ), int( y0 ), int( x1 ), int( y1 ) };
+}
+
+
 ViewRect halo_view ( const ViewRect &view, int halo_percent, uint32_t max_edge )
 {
 	const auto width = std::ceil( view.width_um / view.mpp );

@@ -23,16 +23,14 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <string>
 
 namespace pyra::test {
 
 namespace {
 
 const auto kDefaultFileName = QStringLiteral( "synthetic_cells.ptf" );
-const auto kPtfSuffix = QStringLiteral( "ptf" );
-const auto kTiffSuffix = QStringLiteral( "tif" );
-const auto kDicomSuffix = QStringLiteral( "dcm" );
-constexpr auto kUntiledTile = 0;
+constexpr auto kUntiledTile = int( pyra::pvue::kSyntheticUntiledTile );
 // Fractions are edited as percentages.
 constexpr double kPercent = 100.0;
 
@@ -280,12 +278,13 @@ void GenerateWsiDialog::update_suffix ()
 {
 	const auto text = path_->text().trimmed();
 	const auto dot = text.lastIndexOf( u'.' );
-	const auto suffix = dot < 0 ? QString{} : text.mid( dot + 1 ).toLower();
-	const auto wanted = untiled() ? kTiffSuffix : dicom() ? kDicomSuffix : kPtfSuffix;
-	const auto known = suffix == kPtfSuffix || suffix == kTiffSuffix || suffix == kDicomSuffix ||
-		suffix == QStringLiteral( "tiff" );
-	if (known && suffix != wanted && !( untiled() && suffix == QStringLiteral( "tiff" ) ))
-		path_->setText( text.left( dot + 1 ) + wanted );
+	const auto suffix = dot < 0 ? std::string{} : text.mid( dot ).toLower().toStdString();
+	if (pyra::pvue::synthetic_known_extension( suffix ) &&
+		!pyra::pvue::synthetic_extension_matches( suffix, untiled(), dicom() ))
+	{
+		const auto wanted = pyra::pvue::synthetic_extension( untiled(), dicom() );
+		path_->setText( text.left( dot ) + QString::fromLatin1( wanted.data(), qsizetype( wanted.size() ) ) );
+	}
 }
 
 

@@ -192,7 +192,7 @@ function updateLabels() {
 
 function viewRequest() {
 	const {width, height} = dimensions();
-	const scale = Math.max(1, width / state.config.max_edge, height / state.config.max_edge);
+	const scale = Pvue.rasterScale(width, height, state.config.max_edge);
 	return {
 		epoch: state.epoch, generation: state.generation,
 		plane: state.plane.index, display: Boolean(state.plane.display), icc: iccEnabled(state.plane),
@@ -635,6 +635,7 @@ function makeClient() {
 			tile: '/api/raw-tile?generation={generation}&level={level}&tile={tile}', render: '/api/render'},
 		headers: {'X-Pyra-Session': token}, ...browserCacheOptions(),
 		threads: navigator.hardwareConcurrency || 1,
+		acceptsFrame: request => request.epoch === state.epoch,
 		onError: clientError, onFrame: frame => clientFrame(frame).catch(error =>
 			clientError({request: frame.request, server: frame.server, message: error.message})),
 		onCache: usage => showCache('client', usage), onStarted: () => showCache('client', null),
@@ -696,11 +697,7 @@ async function clientFrame(message) {
 	const request = message.request;
 // Any frame of this plane newer than the one shown helps: draw() places a frame
 // by its own rectangle, so one from a slightly older view still lands right.
-	if (request.epoch !== state.epoch) { message.bitmap?.close(); return; }
-// The worker sends a ready ImageBitmap where it has WebGL2, else the pixels.
-	const bitmap = message.bitmap ?? await createImageBitmap(new ImageData(new Uint8ClampedArray(message.pixels),
-		message.width, message.height), {colorSpaceConversion: 'none'});
-	if (request.epoch !== state.epoch || request.id < client.shown[request.lane]) { bitmap.close(); return; }
+	const bitmap = message.bitmap;
 	if (request.lane === 'overview') {
 		if (!message.complete) { bitmap.close(); requestOverview(true); return; }
 		state.overview?.close();
@@ -1164,7 +1161,7 @@ function setupGenerate() {
 	for (const [id, value, min, max, step] of [
 		['generate-width', synthetic.width, 1, synthetic.edge_max, 1],
 		['generate-height', synthetic.height, 1, synthetic.edge_max, 1],
-		['generate-tile', synthetic.tile, 0, synthetic.tile_max, synthetic.tile_step],
+		['generate-tile', synthetic.tile, synthetic.untiled_tile, synthetic.tile_max, synthetic.tile_step],
 		['generate-z', synthetic.z, 1, synthetic.z_max, 1],
 		['generate-mpp', synthetic.mpp, synthetic.mpp_min, synthetic.mpp_max, 0.001],
 		['generate-z-step', synthetic.z_step, synthetic.z_step_min, synthetic.z_step_max, 0.05],
@@ -1184,16 +1181,20 @@ function setupGenerate() {
 	updateGenerateFormat(synthetic.codec);
 }
 
-function generateUntiled() { return Number($('generate-tile').value) === 0; }
-function isUntiledImage(path) { return /\.tiff?$/i.test(path || ''); }
+function generateUntiled() { return Number($('generate-tile').value) === state.config.synthetic.untiled_tile; }
+function isUntiledImage(path) {
+	const {tiff, tiff_alt} = state.config.synthetic.extensions;
+	const name = (path || '').toLowerCase();
+	return name.endsWith(tiff) || name.endsWith(tiff_alt);
+}
 
 // Tile edges between 0 (untiled) and the minimum do not exist: stepping down from
 // the minimum lands on 0, stepping up from 0 on the minimum.
 function snapGenerateTile() {
 	const tile = $('generate-tile');
-	const minimum = state.config.synthetic.tile_min;
+	const {tile_min: minimum, untiled_tile: untiled} = state.config.synthetic;
 	const value = Number(tile.value);
-	if (value > 0 && value < minimum) tile.value = value > state.generateTile ? minimum : 0;
+	if (value > untiled && value < minimum) tile.value = value > state.generateTile ? minimum : untiled;
 	state.generateTile = Number(tile.value);
 	updateGenerateFormat($('generate-codec').value);
 }
@@ -1220,8 +1221,13 @@ function updateGenerateFormat(preferredCodec) {
 	const preferred = codecs.find(codec => String(codec.id) === String(preferredCodec));
 	$('generate-codec').value = preferred?.id ?? codecs[0]?.id ?? '';
 	const name = $('generate-name');
-	if (name.value && !(untiled && /\.tiff$/i.test(name.value)))
-		name.value = name.value.replace(/\.(?:ptf|dcm|tiff?)$/i, '') + (dicom ? '.dcm' : untiled ? '.tif' : '.ptf');
+	const extensions = synthetic.extensions;
+	const lower = name.value.toLowerCase();
+	const known = Object.values(extensions).find(extension => lower.endsWith(extension));
+	if (name.value && !(untiled && known === extensions.tiff_alt)) {
+		const stem = known ? name.value.slice(0, -known.length) : name.value;
+		name.value = stem + (dicom ? extensions.dicom : untiled ? extensions.tiff : extensions.ptf);
+	}
 	updateGenerateQuality();
 }
 

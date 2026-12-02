@@ -34,6 +34,32 @@ ViewRect rect ( const Vector &vector, std::size_t at )
 }
 
 
+void test_view_frame_scale_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "scale" )) {
+		const auto scale = pyra::pvue::raster_scale( v.number( 0 ), v.number( 1 ), uint32_t( v.number( 2 ) ) );
+		require( near( scale, v.results()[0] ), "failed: " + v.line );
+	}
+}
+
+
+void test_view_frame_clip_vectors ()
+{
+	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "clip" )) {
+		const auto clip = pyra::pvue::raster_clip( { v.number( 0 ), v.number( 1 ), 0, 0, v.number( 2 ) },
+			int( v.number( 3 ) ), int( v.number( 4 ) ),
+			{ v.number( 5 ), v.number( 6 ), v.number( 7 ), v.number( 8 ), 0 } );
+		if (v.result == "none") {
+			require( !clip, "failed: " + v.line );
+			continue;
+		}
+		const auto expected = v.results();
+		require( clip && clip->x0 == expected[0] && clip->y0 == expected[1] &&
+			clip->x1 == expected[2] && clip->y1 == expected[3], "failed: " + v.line );
+	}
+}
+
+
 void test_view_frame_halo_vectors ()
 {
 	for (const auto &v : pyra::pvue::test::read_vectors( "view_frame.txt", "halo" )) {
@@ -131,6 +157,8 @@ void test_view_frame_placed_vectors ()
 bool run_view_frame_tests ()
 {
 	auto passed = true;
+	passed &= run_case( "test_view_frame_scale_vectors", test_view_frame_scale_vectors );
+	passed &= run_case( "test_view_frame_clip_vectors", test_view_frame_clip_vectors );
 	passed &= run_case( "test_view_frame_halo_vectors", test_view_frame_halo_vectors );
 	passed &= run_case( "test_view_frame_covered_vectors", test_view_frame_covered_vectors );
 	passed &= run_case( "test_view_frame_served_vectors", test_view_frame_served_vectors );

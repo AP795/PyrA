@@ -222,6 +222,7 @@ interface PvueErrorMessage {
 	request?: PvueView;
 	server?: boolean;
 	message: string;
+	conversion?: boolean;
 	bitmap?: undefined;
 }
 
@@ -253,6 +254,7 @@ interface PvueClientOptions {
 	threads?: number;
 	frameBitmaps?: boolean;
 	onOpened?: (composites: PvueComposite[]) => void;
+	acceptsFrame?: (request: PvueView) => boolean;
 	onFrame?: (message: PvueFrameMessage) => void;
 	onError?: (message: PvueErrorMessage) => void;
 	onCache?: (usage: PvueCacheUsage) => void;
@@ -272,6 +274,9 @@ interface PvueCacheSample {
 
 // The global the page scripts define: pvue_view.js, extended by pvue_settings.js.
 interface PvueApi {
+	rasterScale(width: number, height: number, maxEdge: number): number;
+	rasterClip(frame: Pick<PvueRect, 'x' | 'y' | 'mpp'>, width: number, height: number,
+		bounds: Omit<PvueRect, 'mpp'>): {x0: number; y0: number; x1: number; y1: number} | null;
 	// Any rectangle: ViewW passes its requests, wsia_web bare rectangles.
 	haloRequest<V extends PvueRect>(view: V, halo: number, maxEdge: number): V & {halo: number};
 	coversRect(frame: PvueRect, view: PvueRect): boolean;

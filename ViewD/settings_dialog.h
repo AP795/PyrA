@@ -5,16 +5,13 @@
 #pragma once
 
 #include "reader_options.h"
-#include "view_nav.h"
+#include "settings_widgets.h"
 
 #include <QDialog>
 
 #include <optional>
 
 class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
-class QSpinBox;
 
 namespace pyra::test {
 
@@ -42,11 +39,7 @@ public:
 
 private:
 	pyra_context_options options_;
-	QSpinBox *tbf_ = nullptr;
-	QSpinBox *pbf_ = nullptr;
-	QComboBox *type_ = nullptr;
-	QCheckBox *reset_tbf_ = nullptr;
-	QCheckBox *reset_pbf_ = nullptr;
+	qt_viewer::CacheFields cache_fields_;
 	QCheckBox *report_ = nullptr;
 	QCheckBox *icc_ = nullptr;
 	QDoubleSpinBox *zoom_step_ = nullptr;

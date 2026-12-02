@@ -62,6 +62,7 @@ async function viewer(dicom = true, {globals = {}, client = false, local = true,
 		codecs: [{id: 1, name: 'JPEG', lossless: false, lossy: true, dicom, tiled: true, untiled: true},
 			{id: 4, name: 'JPEG XL', lossless: true, lossy: true, dicom: false, tiled: true, untiled: false},
 			{id: 6, name: 'LZW', lossless: true, lossy: false, dicom: false, tiled: false, untiled: true}],
+		extensions: {ptf: '.ptf', tiff: '.tif', tiff_alt: '.tiff', dicom: '.dcm'}, untiled_tile: 0,
 		width: 4096, height: 4096, tile: 256, z: 4, mpp: 0.5, codec: 1, quality: 90, tile_min: 64,
 		tile_max: 2048, tile_step: 16, edge_max: 1048576, untiled_edge_max: 16384, z_max: 16, mpp_min: 0.05, mpp_max: 10,
 		z_step: 1, z_step_min: 0.1, z_step_max: 5, focus: 5 / 12, nucleus: 8, nucleus_min: 3, nucleus_max: 40,
@@ -897,7 +898,7 @@ async function bitmapFrameViewer() {
 test('test_web_client_frame_uses_worker_bitmap', async () => {
 	const {state, context, made, bitmap, message} = await bitmapFrameViewer();
 	context.message = message(state.epoch);
-	await vm.runInContext('clientFrame(message)', context);
+	vm.runInContext('client.message({...message, generation: client.generation})', context);
 	assert.equal(made.length, 0);
 	assert.equal(state.frame.bitmap, bitmap);
 	assert.equal(bitmap.closed, false);
@@ -906,7 +907,7 @@ test('test_web_client_frame_uses_worker_bitmap', async () => {
 test('test_web_client_frame_closes_stale_bitmap', async () => {
 	const {state, context, made, bitmap, message} = await bitmapFrameViewer();
 	context.message = message(state.epoch - 1);
-	await vm.runInContext('clientFrame(message)', context);
+	vm.runInContext('client.message({...message, generation: client.generation})', context);
 	assert.equal(made.length, 0);
 	assert.equal(bitmap.closed, true);
 	assert.notEqual(state.frame?.bitmap, bitmap);

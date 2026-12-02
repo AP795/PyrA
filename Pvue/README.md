@@ -101,9 +101,9 @@ open, so its colour entries are available with HTTP fallback and browser renderi
 `render_display(wsi, recipe, view, frame)` renders each recipe plane and composes
 a `Channels` recipe through `compose_rgb_from_channels`; it is INCOMPLETE when any
 plane is, and the missing tiles of all three accumulate. `render_plane` renders
-one plane through `display_rgba`. Both rules scale integer samples identically:
-`display_rgba` truncates `v * 255.0 / range`, `narrow_to_8bit` computes
-`v * 255 / range` in integers (`test_display_rgba_equals_narrow_to_8bit`).
+one plane through `display_rgba`. For integer samples with integral range it
+calls Core's `narrow_to_8bit`, which WSIA also uses
+(`test_display_rgba_equals_narrow_to_8bit`).
 
 ### Embedded ICC profiles
 
@@ -262,7 +262,11 @@ vectors in `tests/vectors/settings.txt` pin both sides and every text key.
 - `Pvue.readSettings` reads the values back, and `Pvue.fillCacheColumn` fills
   one column.
 
-WSIA's desktop viewer builds its Qt dialog from the same model, as ViewD does. Its caches are a process-wide override of its configuration, because its display and its in-process analyses share one session per slide. A new size reaches the open slide at once and a new type at its next open, since it has no in-place reopen. Its halo sizes the buffer rendered around a minimap glide.
+ViewD and WSIA desktop share the Qt cache and zoom fields in
+`ViewD/settings_widgets.h`. WSIA's caches are a process-wide override of its
+configuration, because its display and its in-process analyses share one session
+per slide. A new size reaches the open slide at once and a new type at its next
+open. Its halo sizes the buffer rendered around a minimap glide.
 
 The element ids are the ones ViewW has always used (`settings-server-tbf`,
 `settings-zoom-step`, ...). The component stores nothing: each viewer keeps its

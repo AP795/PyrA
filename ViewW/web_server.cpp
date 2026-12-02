@@ -110,11 +110,15 @@ std::string synthetic_json ()
 			"\"tiled\":{},\"untiled\":{}}}", codec.codec, json_string( codec.name ), codec.lossless, codec.lossy,
 			pyra_synthetic_dicom_can_encode( codec.codec ) != 0, tiled, untiled );
 	}
-	return std::format( "{{\"codecs\":{}],\"width\":{},\"height\":{},\"tile\":{},\"z\":{},\"mpp\":{},"
+	return std::format( "{{\"codecs\":{}],\"extensions\":{{\"ptf\":{},\"tiff\":{},\"tiff_alt\":{},\"dicom\":{}}},"
+		"\"untiled_tile\":{},\"width\":{},\"height\":{},\"tile\":{},\"z\":{},\"mpp\":{},"
 		"\"codec\":{},\"quality\":{},\"tile_min\":{},\"tile_max\":{},\"tile_step\":{},\"edge_max\":{},"
 		"\"untiled_edge_max\":{},\"z_max\":{},\"mpp_min\":{},\"mpp_max\":{},\"z_step\":{},\"z_step_min\":{},\"z_step_max\":{},"
 		"\"focus\":{},\"nucleus\":{},\"nucleus_min\":{},\"nucleus_max\":{},\"spacing\":{},\"spacing_min\":{},"
-		"\"spacing_max\":{},\"positive\":{},\"tumour\":{},\"lymphocytes\":{}}}", codecs, defaults.width,
+		"\"spacing_max\":{},\"positive\":{},\"tumour\":{},\"lymphocytes\":{}}}", codecs,
+		json_string( pvue::kSyntheticPtfExtension ), json_string( pvue::kSyntheticTiffExtension ),
+		json_string( pvue::kSyntheticTiffAlternateExtension ), json_string( pvue::kSyntheticDicomExtension ),
+		pvue::kSyntheticUntiledTile, defaults.width,
 		defaults.height, defaults.tile_edge, defaults.z_levels, defaults.mpp, defaults.codec, defaults.quality,
 		PYRA_SYNTHETIC_TILE_MIN, PYRA_SYNTHETIC_TILE_MAX, PYRA_SYNTHETIC_TILE_STEP, PYRA_SYNTHETIC_EDGE_MAX,
 		PYRA_SYNTHETIC_UNTILED_EDGE_MAX, PYRA_SYNTHETIC_Z_MAX, PYRA_SYNTHETIC_MPP_MIN, PYRA_SYNTHETIC_MPP_MAX, defaults.z_step_um,
@@ -138,11 +142,11 @@ std::filesystem::path synthetic_file_name ( const std::string &name, const std::
 	auto extension = utf8( file.extension() );
 	std::transform( extension.begin(), extension.end(), extension.begin(),
 		[] ( unsigned char ch ) { return static_cast<char>( std::tolower( ch ) ); } );
-	const auto desired = format == "dicom" ? ".dcm" : untiled ? ".tif" : ".ptf";
-	if (extension == desired || ( untiled && extension == ".tiff" ))
+	const auto dicom = format == "dicom";
+	const auto desired = pvue::synthetic_extension( untiled, dicom );
+	if (pvue::synthetic_extension_matches( extension, untiled, dicom ))
 		return file;
-	if (!format.empty() && ( extension == ".dcm" || extension == ".ptf" || extension == ".tif" ||
-		extension == ".tiff" ))
+	if (!format.empty() && pvue::synthetic_known_extension( extension ))
 	{
 		return std::filesystem::path( file ).replace_extension( desired );
 	}

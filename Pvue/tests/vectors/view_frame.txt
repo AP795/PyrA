@@ -2,6 +2,19 @@
 # tests/view_frame_test.cpp and web/pvue_view_test.cjs so that the C++ rule and
 # its JS twin cannot drift apart. Rectangles are x y width height mpp (microns).
 #
+# scale <width px> <height px> <max edge> -> <scale>
+scale 640 480 4096 -> 1
+scale 6144 3000 4096 -> 1.5
+scale 3000 8192 4096 -> 2
+scale 4096 4096 4096 -> 1
+#
+# clip <origin x y mpp> <columns rows> <bounds x y w h> -> <x0 y0 x1 y1> | none
+clip 100.25 -25.5 0.375 12 10 101.2 -24.9 1.8 1.9 -> 2 1 8 7
+clip 100.25 -25.5 0.375 12 10 99 -24.75 2 6 -> 0 2 2 10
+clip 100.25 -25.5 0.375 12 10 100 -26 5 5 -> 0 0 12 10
+clip 100.25 -25.5 0.375 12 10 104.75 -24.5 2 2 -> none
+clip 100.25 -25.5 0.375 12 10 101.2 -24.9 0 2 -> none
+#
 # halo <view x y w h mpp> <halo %> <max edge> -> <x y w h>
 halo 100 50 640 480 1 20 4096 -> -28 -78 896 736
 halo 100 50 4000 1000 1 20 4096 -> 52 -750 4096 2600

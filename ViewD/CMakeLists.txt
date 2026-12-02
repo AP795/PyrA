@@ -14,7 +14,7 @@ target_link_libraries(pyra_fixture_writer PRIVATE pyra_core Qt6::Core)
 
 add_executable(PyrA_Desktop_Viewer main.cpp viewer_window.cpp viewer_window.h
 	viewport.cpp viewport.h minimap.cpp minimap.h open_wsi_dialog.cpp open_wsi_dialog.h
-	generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h pyra.qrc)
+	generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h settings_widgets.h pyra.qrc)
 target_sources(PyrA_Desktop_Viewer PRIVATE cache_usage_widget.cpp cache_usage_widget.h)
 set_target_properties(PyrA_Desktop_Viewer PROPERTIES AUTOMOC ON AUTORCC ON)
 target_compile_definitions(PyrA_Desktop_Viewer PRIVATE PYRA_GUI_LOG_DIRECTORY="${PROJECT_BINARY_DIR}/logs")

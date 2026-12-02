@@ -653,8 +653,7 @@ std::optional<RenderRequest> ViewerWindow::current_view () const
 // The viewport's mpp is per device pixel; a view wider than the limit renders
 // coarser, as ViewW's page does.
 	const auto dpr = viewport_->devicePixelRatioF();
-	const auto scale = std::max( { 1.0, viewport_->width() * dpr / kMaxRenderEdge,
-		viewport_->height() * dpr / kMaxRenderEdge } );
+	const auto scale = pyra::pvue::raster_scale( viewport_->width() * dpr, viewport_->height() * dpr );
 	return RenderRequest{ viewport_->view_rect(), viewport_->mpp() * scale, plane_info_[index].plane };
 }
 

@@ -18,7 +18,23 @@
 // The frame rules, twins of ../view_frame.h; ../tests/vectors/view_frame.txt
 // holds the cases both test suites check. Rectangles are {x, y, width, height,
 // mpp} in microns.
-//
+const clampTo = (value, low, high) => Math.min(Math.max(value, low), high);
+
+function rasterScale(width, height, maxEdge) {
+	return Math.max(1, width / maxEdge, height / maxEdge);
+}
+
+// Keep the part of the frame inside bounds at half-open, outward-rounded raster edges.
+function rasterClip(frame, width, height, bounds) {
+	if (!(frame.mpp > 0) || !Number.isFinite(frame.mpp) || width <= 0 || height <= 0 ||
+		!(bounds.width > 0 && bounds.height > 0)) return null;
+	const x0 = clampTo(Math.floor((bounds.x - frame.x) / frame.mpp), 0, width);
+	const y0 = clampTo(Math.floor((bounds.y - frame.y) / frame.mpp), 0, height);
+	const x1 = clampTo(Math.ceil((bounds.x + bounds.width - frame.x) / frame.mpp), 0, width);
+	const y1 = clampTo(Math.ceil((bounds.y + bounds.height - frame.y) / frame.mpp), 0, height);
+	return x1 > x0 && y1 > y0 ? {x0, y0, x1, y1} : null;
+}
+
 // The view plus its halo band of `halo` percent of the view's raster width on
 // every side, capped per axis at `maxEdge` pixels (halo_view).
 /**
@@ -175,7 +191,6 @@ function needsRender(frame, inflight, view, halo) {
 /** @param {PvueNavLimits} limits @returns {PvueNav} */
 function nav(limits) {
 	/** @type {(value: number, low: number, high: number) => number} */
-	const clampTo = (value, low, high) => Math.min(Math.max(value, low), high);
 	/** @type {PvueNav['zoomStep']} */
 	const zoomStep = step => Number.isFinite(step) ? clampTo(step, limits.zoom_step_min, limits.zoom_step_max)
 		: limits.zoom_step;
@@ -273,11 +288,11 @@ function viewKey(request) {
 // Drives pvue_worker.js for the open slide. `options`: workerUrl, clientUrl,
 // urls {geometry, tile, render} (templates; render without query), headers,
 // tbfMiB and pbfMiB (cache budgets; pbfMiB 0: none), topology (0 arena, 1 per
-// level), threads, frameBitmaps (default true: frames come as an ImageBitmap,
-// `message.bitmap`, where the worker has WebGL2; false: always as RGBA8
-// `message.pixels`), and callbacks onOpened(composites), onFrame(message),
-// onError(message), onCache(usage), onStarted(), onStartFailed(reason). Frames of each lane arrive in request order; an older one
-// than the newest shown is dropped, its bitmap closed.
+// level), threads, frameBitmaps (default true: onFrame receives an ImageBitmap;
+// false: onFrame receives RGBA8 pixels), and callbacks onOpened(composites),
+// onFrame(message), onError(message), onCache(usage), onStarted(), onStartFailed(reason).
+// acceptsFrame(request) can reject a frame the page has superseded. The check
+// also runs after asynchronous conversion, before ownership passes to onFrame.
 /** @implements {PvueClientInstance} */
 class PvueClient {
 	/** @param {PvueClientOptions} options */
@@ -296,6 +311,7 @@ class PvueClient {
 		/** @type {PvueComposite[]} */
 		this.composites = [];
 		this.next = 0;
+		this.firstRequest = 1;
 		/** @type {Record<PvueLane, number>} */
 		this.shown = {view: 0, overview: 0};
 	}
@@ -317,6 +333,7 @@ class PvueClient {
 	/** @param {number} generation */
 	open(generation) {
 		this.ready = false;
+		this.firstRequest = this.next + 1;
 		this.failed.clear();
 		this.composites = [];
 		this.generation = generation;
@@ -363,6 +380,31 @@ class PvueClient {
 		this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type, request}));
 	}
 
+	/** @param {PvueFrameMessage} message */
+	async deliverFrame(message) {
+		const {request} = message;
+		const lane = request.lane || 'view';
+		const current = () => message.generation === this.generation && request.id >= this.firstRequest &&
+			request.id >= this.shown[lane] && (this.options.acceptsFrame?.(request) ?? true);
+		if (!this.options.onFrame || !current()) { message.bitmap?.close(); return; }
+		this.shown[lane] = request.id;
+		if (!message.bitmap && this.options.frameBitmaps !== false) {
+			try {
+				const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(message.pixels),
+					message.width, message.height), {colorSpaceConversion: 'none'});
+				if (!current()) { bitmap.close(); return; }
+				const {pixels, ...frame} = message;
+				message = {...frame, bitmap};
+			} catch (error) {
+				if (current()) this.options.onError?.({type: 'error', generation: message.generation,
+					plane: request.plane, display: request.display, lane, request, server: message.server,
+					message: error?.message ?? String(error), conversion: true});
+				return;
+			}
+		}
+		this.options.onFrame(message);
+	}
+
 	/** @param {PvueWorkerReply} message */
 	message(message) {
 		if (message.type === 'started') {
@@ -390,10 +432,7 @@ class PvueClient {
 		} else if (message.type === 'clear-failed') {
 			this.options.onClearFailed?.(message.message);
 		} else if (message.type === 'frame') {
-			const lane = message.request.lane || 'view';
-			if (message.request.id < this.shown[lane]) { message.bitmap?.close(); return; }
-			this.shown[lane] = message.request.id;
-			this.options.onFrame?.(message);
+			void this.deliverFrame(message);
 		}
 	}
 }
@@ -596,6 +635,6 @@ class SlideReport {
 }
 
 // pvue_settings.js adds the rest.
-global.Pvue = {haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
+global.Pvue = {rasterScale, rasterClip, haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
 	nav, wheelNotches, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);

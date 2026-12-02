@@ -280,6 +280,22 @@ function vectors(name, kind) {
 const rectAt = (values, at) => ({x: values[at], y: values[at + 1], width: values[at + 2], height: values[at + 3], mpp: values[at + 4]});
 const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
 
+test('test_pvue_frame_scale_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output} of vectors('view_frame.txt', 'scale'))
+		assert.ok(near(Pvue.rasterScale(...input), output[0]), line);
+});
+
+test('test_pvue_frame_clip_vectors', () => {
+	const {Pvue} = pvue();
+	for (const {line, input, output, result} of vectors('view_frame.txt', 'clip')) {
+		const [x, y, mpp, columns, rows, bx, by, width, height] = input;
+		const clip = Pvue.rasterClip({x, y, mpp}, columns, rows, {x: bx, y: by, width, height});
+		if (result === 'none') assert.equal(clip, null, line);
+		else assert.deepEqual([clip?.x0, clip?.y0, clip?.x1, clip?.y1], output, line);
+	}
+});
+
 test('test_pvue_frame_halo_vectors', () => {
 	const {Pvue} = pvue();
 	for (const {line, input, output} of vectors('view_frame.txt', 'halo')) {
@@ -510,7 +526,7 @@ test('test_pvue_client_drops_older_frames_per_lane', () => {
 	const frames = [];
 	const client = new Pvue.PvueClient({workerUrl: 'w.js', onFrame: message => frames.push(message.request.id)});
 	client.open(4);
-	const frame = (id, lane) => ({type: 'frame', generation: 4, request: {id, lane}});
+	const frame = (id, lane) => ({type: 'frame', generation: 4, request: {id, lane}, bitmap: {close() {}}});
 	client.message(frame(3, 'view'));
 	client.message(frame(2, 'view'));
 	client.message(frame(1, 'overview'));
@@ -529,6 +545,28 @@ test('test_pvue_client_closes_dropped_frame_bitmap', () => {
 	const stale = frame(9, 3);
 	for (const message of [shown, older, stale]) client.message(message);
 	assert.deepEqual([shown, older, stale].map(message => message.bitmap.closed), [false, true, true]);
+});
+
+test('test_pvue_client_closes_bitmap_when_request_is_superseded_during_conversion', async () => {
+	let completeConversion;
+	const {Pvue} = pvue({ImageData: class {}, createImageBitmap: () =>
+		new Promise(resolve => { completeConversion = resolve; })});
+	const delivered = [];
+	let wanted = 1;
+	const client = new Pvue.PvueClient({workerUrl: 'w.js', acceptsFrame: request => request.id === wanted,
+		onFrame: message => delivered.push(message)});
+	client.open(4);
+	const older = {...view};
+	client.send(older);
+	client.message({type: 'frame', generation: 4, request: older, width: 1, height: 1, pixels: new ArrayBuffer(4)});
+	const newer = {...view};
+	client.send(newer);
+	wanted = newer.id;
+	let closed = false;
+	completeConversion({close() { closed = true; }});
+	await new Promise(setImmediate);
+	assert.equal(closed, true);
+	assert.deepEqual(delivered, []);
 });
 
 test('test_pvue_client_start_reported_whatever_the_generation', () => {

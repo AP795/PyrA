@@ -11,6 +11,7 @@
 #include <pyra/pyra.h>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace pyra::pvue {
@@ -33,6 +34,31 @@ inline constexpr SyntheticCodec kSyntheticCodecs[] = {
 
 // Tile edge selecting an untiled TIFF.
 inline constexpr auto kSyntheticUntiledTile = 0u;
+inline constexpr std::string_view kSyntheticPtfExtension = ".ptf";
+inline constexpr std::string_view kSyntheticTiffExtension = ".tif";
+inline constexpr std::string_view kSyntheticTiffAlternateExtension = ".tiff";
+inline constexpr std::string_view kSyntheticDicomExtension = ".dcm";
+
+
+inline constexpr std::string_view synthetic_extension ( bool untiled, bool dicom )
+{
+	return dicom ? kSyntheticDicomExtension : untiled ? kSyntheticTiffExtension : kSyntheticPtfExtension;
+}
+
+
+inline constexpr bool synthetic_known_extension ( std::string_view extension )
+{
+	return extension == kSyntheticPtfExtension || extension == kSyntheticTiffExtension ||
+		extension == kSyntheticTiffAlternateExtension || extension == kSyntheticDicomExtension;
+}
+
+
+// Keep .tiff as another spelling of the untiled TIFF extension.
+inline constexpr bool synthetic_extension_matches ( std::string_view extension, bool untiled, bool dicom )
+{
+	return extension == synthetic_extension( untiled, dicom ) ||
+		( untiled && !dicom && extension == kSyntheticTiffAlternateExtension );
+}
 
 
 // The table entry of `codec`; JPEG's for an unknown one.
