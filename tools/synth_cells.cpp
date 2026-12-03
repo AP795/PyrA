@@ -1,6 +1,3 @@
-// PyrA Project, Git ap795/PyrA
-// Copyright (c) 2026 Alexandre Papine
-// SPDX-License-Identifier: MIT
 // synth_zstack_tif: synthetic bright-field IHC z-stack as plain TIFF files.
 //
 //   synth_zstack_tif <name> [--size WxH] [--mpp X] [--z N] [--z-step UM]
@@ -161,7 +158,6 @@ constexpr double kHaloSoftUm = 0.8;
 // Largest fibroblast semi-axis, microns.
 constexpr double kFibroLengthMaxUm = 7.0;
 
-// Field salts, so independent fields do not share a lattice.
 enum Salt : uint64_t {
 	kSaltTissue = 1, kSaltNest, kSaltCluster, kSaltFlow, kSaltFibre, kSaltChromatin,
 	kSaltCell, kSaltSensor
