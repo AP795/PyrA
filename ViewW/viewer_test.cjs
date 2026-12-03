@@ -1014,11 +1014,17 @@ test('test_web_slide_report_after_reload_page', async () => {
 	listeners.pagehide();
 	const pending = JSON.parse(localStorage.items['pyra.slideReport.pending']);
 	assert.ok(pending.text.startsWith('Slide report: a.svs'), pending.text);
+// Not shown at the next start: Last report shows it, as often as asked.
 	const next = await viewer(true, {globals: {localStorage}});
+	assert.notEqual(next.element('report-dialog').open, true);
+	assert.equal(next.element('last-report').hidden, false);
+	next.element('last-report').listeners.click();
 	assert.equal(next.element('report-dialog').open, true);
 	assert.equal(next.element('report-text').textContent, pending.text);
 	assert.match(next.element('report-note').textContent, /closed with the page/);
-	assert.equal('pyra.slideReport.pending' in localStorage.items, false);
+	assert.equal('pyra.slideReport.pending' in localStorage.items, true);
+	const none = await viewer(true, {globals: {localStorage: storage()}});
+	assert.equal(none.element('last-report').hidden, true);
 });
 
 test('test_web_slide_report_reset_keeps_hits', async () => {
@@ -1065,6 +1071,44 @@ test('test_viewer_record_and_replay_sends_recorded_requests', async () => {
 	assert.equal(report.recorded, '2');
 	assert.equal(report.failed, '0');
 	assert.equal(report.times.split(',').length, 2);
+	assert.equal(element('report-text').textContent, 'Replay text');
+});
+
+// Replay shows each recorded view where it was recorded - centred on its
+// request, at its raster's mpp - and comes back to the view it started from.
+test('test_viewer_replay_moves_to_each_recorded_view_and_back', async () => {
+	const responses = {'/api/recording/check': {fits: true}, '/api/recording/report': {text: 'Replay text'}};
+	const viewer_ = await viewer(true, {responses});
+	const {state, element, context, timers} = viewer_;
+	vm.runInContext(fs.readFileSync(path.join(__dirname, 'viewer_replay.js'), 'utf8'), context);
+	const sent = [];
+	vm.runInContext('client = {usable: () => true, decodes: () => false, send: request => sent.push(request)}',
+		Object.assign(context, {sent}));
+	state.openOptions = {path: 'a.svs'};
+	element('record').listeners.click();
+	state.x += 300;
+	viewer_.changed();
+	timers.pop()();
+	element('stop').listeners.click();
+	await new Promise(setImmediate);
+	const recorded = sent.map(request => ({x: request.x + request.width / 2, y: request.y + request.height / 2,
+		mpp: request.mpp}));
+	state.x -= 5000;
+	state.mpp *= 2;
+	const before = {x: state.x, y: state.y, mpp: state.mpp};
+	sent.length = 0;
+	element('replay').listeners.click();
+	for (let index = 0; index < recorded.length; ++index) {
+		await new Promise(setImmediate);
+		assert.ok(Math.abs(state.x - recorded[index].x) < 1e-9 && Math.abs(state.y - recorded[index].y) < 1e-9,
+			`view ${index} shown at ${state.x}, ${state.y}, recorded at ${recorded[index].x}, ${recorded[index].y}`);
+		assert.equal(state.mpp, recorded[index].mpp);
+		assert.equal(state.timer, null, 'moving to a recorded view schedules no render of its own');
+		vm.runInContext(`viewHooks.shown(${JSON.stringify(sent[index])}, true)`, context);
+	}
+	await new Promise(setImmediate);
+	await new Promise(setImmediate);
+	assert.deepEqual({x: state.x, y: state.y, mpp: state.mpp}, before, 'back to the view the replay started from');
 	assert.equal(element('report-text').textContent, 'Replay text');
 });
 

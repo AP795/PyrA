@@ -57,28 +57,36 @@ int clamp_slot_count ( size_t count )
 // gets a slot fitting the largest tile of any backed level. PerLevel: the level's
 // own tile. Synthetic levels own their pixels and get no slots. Compressed pools
 // are variable-size, and their slot size is only the largest entry accepted.
+//
+// A PerPyramid decoded pool is variable too when its levels' decoded tiles differ
+// in size: equal slots sized to the largest would hold the small tiles at the
+// large size. A gallery's thumbnail level (128x96) beside its members (3200x2400)
+// is 625x: a 256 MiB cap held 17 slots and a zoomed-out view of 22 thumbnails,
+// all pinned while it renders, could not be decoded.
 void ConfigurePool ( const Ppyr &pyramid, BufferPool &pool, bool decoded, int pool_no )
 {
 	if (pool.slot_bytes() != 0)
 		return;
-	const auto variable = !decoded;
 	if (pyramid.cache_topology == CacheTopology::PerLevel) {
 		if (pool_no >= (int)pyramid.levels.size())
 			return;
 		const auto &level = pyramid.levels[pool_no];
 		if (!level.synthetic)
-			pool.init( level_slot_bytes( level, decoded ), clamp_slot_count( level.tiles.size() ), variable );
+			pool.init( level_slot_bytes( level, decoded ), clamp_slot_count( level.tiles.size() ), !decoded );
 		return;
 	}
 	auto bytes = size_t{ 0 };
+	auto smallest = std::numeric_limits<size_t>::max();
 	auto count = size_t{ 0 };
 	for (const auto &level : pyramid.levels) {
 		if (level.synthetic)
 			continue;
 		count += level.tiles.size();
-		bytes = std::max( bytes, level_slot_bytes( level, decoded ) );
+		const auto level_bytes = level_slot_bytes( level, decoded );
+		bytes = std::max( bytes, level_bytes );
+		smallest = std::min( smallest, level_bytes );
 	}
-	pool.init( bytes, clamp_slot_count( count ), variable );
+	pool.init( bytes, clamp_slot_count( count ), !decoded || smallest != bytes );
 }
 
 
@@ -360,6 +368,18 @@ int WsiLoader::AcquireBufferSlot ( Ppyr &pyramid, int level_no,
 			: pyramid.stats.peak_tilebf_used_slots;
 		peak = std::max( peak, (uint32_t)kind.used_slots() );
 	};
+// Begin a decoded occupant's trivial pixel lifetimes, including when a slot
+// previously held another pixel type. Default initialization writes no pixels.
+	auto begin_pixels = [&] ( BufferPool &pool, int slot ) {
+		if (!decoded)
+			return;
+		const auto &level = pyramid.levels[level_no];
+		visit_level_pixel_type( level.pixel_type, [&] ( auto pixel ) {
+			using Pixel = decltype( pixel );
+			std::uninitialized_default_construct_n( pool.typed_slot<Pixel>( slot ),
+				(size_t)level.tile_w * (size_t)level.tile_h );
+		} );
+	};
 	while (true) {
 		auto variable = false;
 		{
@@ -370,28 +390,24 @@ int WsiLoader::AcquireBufferSlot ( Ppyr &pyramid, int level_no,
 				return -1;
 //
 // Variable size: the entry is exactly `bytes`, so the budget is asked for that
-// and nothing more; when it refuses, the oldest entries make room.
+// and nothing more; when it refuses, the oldest entries make room. A decoded
+// entry is its level's own tile.
 			variable = pool.variable();
 			if (variable) {
+				if (decoded)
+					bytes = decoded_slot_bytes( pyramid.levels[level_no] );
 				if (bytes == 0 || bytes > pool.slot_bytes())
 					return -1;
 				if (GrowthBudget( pyramid, level_no, decoded, bytes ) >= bytes) {
 					const auto slot = pool.acquire( level_no, tile_no, bytes );
-					if (slot >= 0)
+					if (slot >= 0) {
+						begin_pixels( pool, slot );
 						record_peak();
+					}
 					return slot;
 				}
 			} else if (auto slot = pool.acquire( level_no, tile_no ); slot >= 0) {
-				if (decoded) {
-					const auto &level = pyramid.levels[level_no];
-// Begin the new occupant's trivial pixel lifetimes, including when a slot
-// previously held another pixel type. Default initialization writes no pixels.
-					visit_level_pixel_type( level.pixel_type, [&] ( auto pixel ) {
-						using Pixel = decltype( pixel );
-						std::uninitialized_default_construct_n( pool.typed_slot<Pixel>( slot ),
-							(size_t)level.tile_w * (size_t)level.tile_h );
-					} );
-				}
+				begin_pixels( pool, slot );
 				record_peak();
 				return slot;
 			} else if (pool.can_grow()) {

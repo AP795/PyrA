@@ -135,12 +135,12 @@ QString ReplayReport::text () const
 		QStringLiteral( "Replay: existing slide/cache state retained\n" ) +
 		QString::fromStdString( pyra::pvue::replay_run_text( { recorded, timing, failed, incomplete, cancelled, wall_ms } ) ) +
 		QStringLiteral(
-		"Render timing covers the C API calls (backend decoding, sampling, output copy) and Pvue's display "
-		"conversion, with the R, G and B renders and their composition for a colour view; "
+		"Render timing covers the C API calls (backend decoding, sampling, output copy)\n"
+		"and Pvue's display conversion, with the R, G and B renders and their composition for a colour view;\n"
 		"excludes the Qt image copy and painting.\n"
 		"Cache limits apply per context; one C API call at a time.\n"
-		"Opening and the GUI overview/view can warm caches. Reopening resets the library context, "
-		"not the OS file cache.\n%1" ).arg( error );
+		"Opening and the GUI overview/view can warm caches.\n"
+		"Reopening resets the library context, not the OS file cache.\n%1" ).arg( error );
 }
 
 

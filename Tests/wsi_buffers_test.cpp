@@ -304,6 +304,54 @@ void test_wsi_buffers_variable_eviction_frees_oldest_batch ()
 }
 
 
+// A level-uniform arena keeps fixed decoded slots: one contiguous block, reused.
+void test_wsi_buffers_equal_levels_decoded_fixed_slots ()
+{
+	auto pyramid = priml::Ppyr{};
+	prepare_pyramid( pyramid, priml::CacheTopology::PerPyramid );
+	auto loader = priml::SvsLoader{};
+	require( acquire( loader, pyramid, 0, true ) >= 0, "Cannot allocate a decoded slot" );
+	const auto &pool = priml::cache_pool( pyramid, true, 0 );
+	require( !pool.variable() && pool.slot_bytes() == kSlotBytes && pool.buf,
+		"An arena over equal tiles did not keep fixed decoded slots" );
+}
+
+
+// An arena over unequal tiles - a gallery's whole-image members beside its
+// thumbnails - holds each decoded tile at its own level's size. A cap of two
+// large slots then holds a view's worth of pinned small tiles, where equal
+// slots sized to the large tile held two.
+void test_wsi_buffers_unequal_levels_decoded_exact_entries ()
+{
+	constexpr auto kLargeEdge = 64;
+	constexpr auto kSmallTiles = 20;
+	constexpr auto kLargeBytes = size_t{ kLargeEdge * kLargeEdge } * sizeof( priml::Rgb );
+	auto pyramid = priml::Ppyr{};
+	prepare_pyramid( pyramid, priml::CacheTopology::PerPyramid, kSmallTiles );
+	auto &members = pyramid.levels[0];
+	members.tile_w = members.tile_h = kLargeEdge;
+	members.tile_buffer_bytes = kLargeBytes;
+	pyramid.tbf = {};
+	pyramid.pxb = {};
+	pyramid.pxb_cap_bytes = 2 * kLargeBytes;
+	priml::prepare_cache_pools( pyramid );
+	auto loader = priml::SvsLoader{};
+	const auto &pool = priml::cache_pool( pyramid, true, 0 );
+	require( pool.variable() && pool.slot_bytes() == kLargeBytes,
+		"An arena over unequal tiles kept fixed decoded slots" );
+	require( acquire( loader, pyramid, 0, true ) >= 0, "Cannot hold a large decoded tile" );
+	auto &thumbnails = pyramid.levels[1].tiles;
+	for (auto ti = 0; ti < kSmallTiles; ++ti) {
+		require( acquire( loader, pyramid, 1, true, ti ) >= 0,
+			std::format( "Small decoded tile {} did not fit beside the large one", ti ).c_str() );
+		thumbnails[ti].pin_count.store( 1 );
+	}
+	require( pool.allocated_bytes() == kLargeBytes + kSmallTiles * kSlotBytes &&
+		pyramid.levels[0].tiles.front().nixbuf >= 0,
+		"Decoded entries do not hold exactly their own level's tile" );
+}
+
+
 void test_wsi_buffers_decoded_first_allocation ()
 {
 	require( priml::Ppyr{}.pxb_init_bytes == pyr::kDecodedInitBytes,
@@ -351,6 +399,8 @@ bool run_wsi_buffers_tests ( std::ostream &console, std::ostream *file )
 		std::pair{ "test_wsi_buffers_variable_entries_exact_bytes", &test_wsi_buffers_variable_entries_exact_bytes },
 		std::pair{ "test_wsi_buffers_variable_entries_share_cap_by_bytes", &test_wsi_buffers_variable_entries_share_cap_by_bytes },
 		std::pair{ "test_wsi_buffers_variable_eviction_frees_oldest_batch", &test_wsi_buffers_variable_eviction_frees_oldest_batch },
+		std::pair{ "test_wsi_buffers_equal_levels_decoded_fixed_slots", &test_wsi_buffers_equal_levels_decoded_fixed_slots },
+		std::pair{ "test_wsi_buffers_unequal_levels_decoded_exact_entries", &test_wsi_buffers_unequal_levels_decoded_exact_entries },
 		std::pair{ "test_wsi_buffers_decoded_first_allocation", &test_wsi_buffers_decoded_first_allocation },
 		std::pair{ "test_wsi_buffers_topology_ids", &test_wsi_buffers_topology_ids }
 	};

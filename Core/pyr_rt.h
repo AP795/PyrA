@@ -24,6 +24,8 @@ inline constexpr size_t kBufferInitBytes = 100ull * 1024ull * 1024ull;
 // A decoded pool's first allocation. Decoded slots are one contiguous block that
 // is allocated whole and grows by copying, so it starts small: a slide that
 // needs few decoded tiles holds little, and a large budget is reached in steps.
+// A variable decoded pool (an arena over unequal tile sizes) allocates per entry
+// and does not use it.
 inline constexpr size_t kDecodedInitBytes = 16ull * 1024ull * 1024ull;
 inline constexpr size_t kBufferCapBytes = 256ull * 1024ull * 1024ull;
 

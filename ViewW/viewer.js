@@ -107,13 +107,17 @@ async function closeReport() {
 	closingReport = report.text(closedAt);
 }
 
-// A report kept when the tab closed, shown once.
-function showPendingReport() {
-	let pending = null;
-	try {
-		pending = JSON.parse(globalThis.localStorage?.getItem(kReportPendingKey) ?? 'null');
-		globalThis.localStorage?.removeItem(kReportPendingKey);
-	} catch (_) { return; }
+// The report kept when the tab last closed (pagehide below), or null. Not shown
+// at start: Last report shows it on demand, and the next close replaces it.
+function pendingReport() {
+	try { return JSON.parse(globalThis.localStorage?.getItem(kReportPendingKey) ?? 'null'); }
+	catch (_) { return null; }
+}
+
+function updateLastReport() { $('last-report').hidden = !pendingReport()?.text; }
+
+function showLastReport() {
+	const pending = pendingReport();
 	if (pending?.text) showReport(pending.text, `The slide was closed with the page, ${new Date(pending.closed).toLocaleString()}.`);
 }
 const state = {
@@ -130,7 +134,7 @@ function updateControls() {
 	const replaying = Boolean(viewHooks.busy?.());
 	for (const id of ['plane', 'z-slider', 'fit', 'native', 'zoom-in', 'zoom-out'])
 		$(id).disabled = state.opening || replaying || !state.image;
-	for (const id of ['browse', 'welcome-open', 'settings'])
+	for (const id of ['browse', 'welcome-open', 'settings', 'last-report'])
 		$(id).disabled = replaying;
 	updateAnalyseButton();
 	viewHooks.controls?.();
@@ -173,7 +177,8 @@ async function api(path, options = {}) {
 		throw new Error('Cannot reach the viewer server: it may have stopped. Start it again and reload this page.');
 	}
 	if (!response.ok) {
-		let message = `Server returned ${response.status}`;
+		let message = response.status === 413 ? 'The request is larger than the viewer server accepts'
+			: `Server returned ${response.status}`;
 		try { message = (await response.json()).error || message; } catch (_) { /* Keep HTTP error. */ }
 		throw new Error(message);
 	}
@@ -1075,6 +1080,7 @@ for (const id of ['browse', 'welcome-open']) $(id).addEventListener('click', sho
 for (const id of ['close-dialog', 'cancel-dialog']) $(id).addEventListener('click', () => $('open-dialog').close());
 $('settings').addEventListener('click', openSettings);
 for (const id of ['report-close', 'report-done']) $(id).addEventListener('click', () => $('report-dialog').close());
+$('last-report').addEventListener('click', showLastReport);
 $('report-copy').addEventListener('click', () => navigator.clipboard?.writeText($('report-text').textContent).catch(() => {}));
 window.addEventListener('pagehide', () => {
 	if (!report.isOpen() || !reportEnabled()) return;
@@ -1587,7 +1593,7 @@ async function start() {
 		}
 		showStatus('Ready · Open an image to begin');
 		resize();
-		showPendingReport();
+		updateLastReport();
 // An image named on the server's command line wins over this browser's last.
 		const remembered = state.config.initial_image ? null : rememberedImage();
 		if (state.config.initial_image) { $('path').value = state.config.initial_image; requestOpen(); }

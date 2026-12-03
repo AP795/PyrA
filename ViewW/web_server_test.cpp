@@ -927,6 +927,14 @@ int main ( int argc, char **argv )
 			auto checked = client.Post( "/api/recording/check", headers, recording, "text/plain" );
 			require( checked && checked->status == 200 && checked->body == "{\"fits\":true}",
 				( "a recording of the open slide's plane did not fit: " + ( checked ? checked->body : std::string() ) ).c_str() );
+// A long navigation: thousands of requests, far past a small request-body cap.
+			auto long_recording = recording;
+			for (auto index = 0; index < 2000; ++index)
+				long_recording += std::format( "request {} {} 0 0 1 1 1 {}\n", display, z, channel );
+			checked = client.Post( "/api/recording/check", headers, long_recording, "text/plain" );
+			require( checked && checked->status == 200 && checked->body == "{\"fits\":true}",
+				std::format( "a {}-byte recording was not checked: status {}", long_recording.size(),
+					checked ? checked->status : 0 ).c_str() );
 			const auto wider = std::string( "pvue-recording 1\nsource larger.ptf\n" ) +
 				"plane " + display + " 0 " + z + " 0 0 1000000 1000000 " + channel + "\n" +
 				"request " + display + " " + z + " 0 0 1000000 1000000 1 " + channel + "\n";

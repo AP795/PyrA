@@ -185,11 +185,15 @@ typedef struct pyra_context_stats {
 // topology. A compressed entry is exactly its tile's bytes, and the compressed
 // cache allocates nothing ahead, so compressed_cache_used_bytes equals
 // compressed_cache_bytes. Decoded slots are fixed: decoded_cache_bytes counts
-// the storage allocated, which pools grow many slots at a time and keep.
+// the storage allocated, which pools grow many slots at a time and keep. The
+// exception is an arena over levels whose decoded tiles differ in size (a
+// gallery's thumbnail level): its decoded entries are each level's own tile,
+// allocated per entry, like the compressed cache's.
 	uint64_t compressed_cache_used_bytes;
 	uint64_t decoded_cache_used_bytes;
 // Tiles each cache holds. compressed used_bytes / tiles is the average tile's
-// encoded size; decoded used_bytes / tiles is the decoded slot size.
+// encoded size; decoded used_bytes / tiles is the decoded slot size, or the
+// average entry under that exception.
 	uint64_t compressed_cache_tiles;
 	uint64_t decoded_cache_tiles;
 } pyra_context_stats;

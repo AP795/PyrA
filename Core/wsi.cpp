@@ -694,8 +694,9 @@ static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 // pinned storage by each enabled cap, leaving headroom for other cached tiles.
 // Decimation stays in tile order to preserve overlap painting.
 // The most one tile may take in either kind: a compressed entry is at most the
-// level's largest assembled tile; a decoded slot under PerPyramid is the arena's,
-// which can exceed this level's own tile.
+// level's largest assembled tile; a fixed decoded slot under PerPyramid is the
+// arena's, which can exceed this level's own tile. A variable decoded entry is
+// the level's own tile.
 	const auto bounds = Rtlbr<int>{ { 0, 0 }, { dst.w, dst.h } };
 	const auto add_coverage = [&] ( const Rtlbr<int> &rect ) {
 		auto relative = Rtlbr<int>{ { rect.tl.x - origin.x, rect.tl.y - origin.y },
@@ -705,8 +706,10 @@ static Pwhl<pixeltype> DecimateLevelIntoImage ( WsiLoader &loader,
 			icc_coverage->push_back( sampled );
 	};
 	const auto compressed_slot_bytes = src.tile_buffer_bytes;
-	const auto decoded_slot_bytes = std::max( (size_t)src.tile_w * (size_t)src.tile_h *
-		pixel_size_bytes( src.pixel_type ), cache_pool( pyramid, true, src_level_no ).slot_bytes() );
+	const auto &decoded_pool = cache_pool( pyramid, true, src_level_no );
+	const auto level_decoded_bytes = (size_t)src.tile_w * (size_t)src.tile_h * pixel_size_bytes( src.pixel_type );
+	const auto decoded_slot_bytes = decoded_pool.variable() ? level_decoded_bytes
+		: std::max( level_decoded_bytes, decoded_pool.slot_bytes() );
 	const auto keep_decoded = pyramid.use_pixbf_auto ? pyramid.prefer_pixbf : pyramid.use_pixbf;
 	const auto workers = DecodeWorkerCount( pyramid, src.tiles.size() );
 	auto batch_size = (size_t)workers * 2;

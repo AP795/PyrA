@@ -43,7 +43,9 @@ open, the server checks that the selected channels and focal positions exist and
 their bounds cover the recorded positions. An incompatible slide shows the first
 mismatch in the status area and keeps the recording available for the next
 compatible slide, including the original. Replay sends the requests in order and
-times each from dispatch to its final frame. The report counts incomplete frames
+times each from dispatch to its final frame; the view moves to each recorded
+position as its request is sent, so its frame shows where it was recorded, and
+returns to where it was when the replay ends. The report counts incomplete frames
 and render failures. Plane changes and new opens are disabled while replay runs.
 
 **Analyse…** runs the Python processing bridge
@@ -290,7 +292,8 @@ the server's. A revisited area can be served from the browser's tile cache.
   by the 1 s refresh and once more (at most 500 ms) before the slide closes;
   the browser rows are those of the last refresh. A cache reset keeps the hits
   counted so far. A closing tab cannot show a dialog: the report is kept
-  (`pyra.slideReport.pending`) and shown at the next start.
+  (`pyra.slideReport.pending`) but not shown at the next start; **Last report**
+  in the toolbar, present while one is kept, shows it. The next close replaces it.
 - **Per level caches.** With the Per level cache type, a level row follows each
   side's PBF: the TBF tiles held and the PBF slots used of those allocated at the
   level last used (for the server, the level of the last tile it sent or

@@ -105,9 +105,10 @@ std::string replay_report_json ( const httplib::Request &request )
 	const auto source = request.get_param_value( "source" );
 	const auto text = std::format( "Recorded on: {}\nReplayed on: {}\nRendered by: {}\n", source.empty() ? "N/A" : source,
 		request.get_param_value( "path" ), request.get_param_value( "renderer" ) ) + pvue::replay_run_text( run ) +
-		"Render timing covers each request from its dispatch to its complete frame in the page: in the browser, the "
-		"tiles fetched, decoded and rendered; from the server, its render and transfer. Replay keeps the caches as "
-		"they are.\n";
+		"Render timing covers each request from its dispatch to its complete frame in the page:\n"
+		"in the browser, the tiles fetched, decoded and rendered;\n"
+		"from the server, its render and transfer.\n"
+		"Replay keeps the caches as they are.\n";
 	return "{\"text\":" + json_string( text ) + "}";
 }
 

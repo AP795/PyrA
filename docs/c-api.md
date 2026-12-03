@@ -384,7 +384,10 @@ while few tiles are held. `compressed_cache_used_bytes` and
 in either topology. For OpenSlide they equal the allocated fields.
 `compressed_cache_tiles` and `decoded_cache_tiles` count the tiles held
 (`PYRA_STAT_UNAVAILABLE` for OpenSlide). Compressed used bytes / tiles is the
-average encoded tile; decoded used bytes / tiles is the decoded slot size.
+average encoded tile; decoded used bytes / tiles is the decoded slot size. An
+arena over levels whose decoded tiles differ in size (a gallery's thumbnail level
+beside its whole-image members) holds each decoded tile at its own level's size,
+one allocation per entry, so there it is the average entry.
 When the compressed budget is full, the oldest unpinned tiles are freed in one
 batch of at least 1/32 of the bytes held, so finding them costs one scan per
 batch rather than per tile.

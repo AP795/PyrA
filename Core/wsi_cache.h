@@ -11,6 +11,9 @@
 //
 //   decoded     fixed: one contiguous array of equal slots. Every decoded tile of
 //               a level has the same size, so a fixed slot wastes nothing there.
+//               A PerPyramid pool over levels whose tiles differ in size is
+//               variable instead, each entry its level's tile (a gallery's
+//               thumbnails beside whole-image members: 625x).
 //   compressed  variable: each entry is its own allocation of exactly the
 //               assembled tile's bytes. Compressed tiles vary several-fold in
 //               size, and a slot sized to the largest one held 4x (NDPI strips)
@@ -22,7 +25,8 @@
 //
 //   PerPyramid  one pool per kind for the whole pyramid. Fixed slots are sized to
 //               the largest tile of any backed level, so an eviction is
-//               immediately reusable at any resolution; one LRU spans all levels.
+//               immediately reusable at any resolution - used only when every
+//               backed level's decoded tile has that size. One LRU spans all levels.
 //               Bounded by the per-kind caps only.
 //   PerLevel    one pool per kind per level. Fixed slots are sized to the level's
 //               own tile, each level has its own lock, and growth is also bounded

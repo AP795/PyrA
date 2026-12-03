@@ -61,6 +61,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto kMaxDirectoryEntries = size_t{ 512 };
 constexpr auto kBytesPerMiB = uint64_t{ 1024 } * 1024;
+// The largest request body accepted. The largest bodies are a recording's text
+// (/api/recording/check, ~60 bytes a view request) and a replay's times
+// (/api/recording/report): one MiB holds well over 10,000 recorded views.
+constexpr auto kMaxRequestBodyBytes = size_t( kBytesPerMiB );
 
 std::string utf8 ( const std::filesystem::path &path )
 {
@@ -332,7 +336,7 @@ public:
 		for (const auto &origin : options_.public_origins)
 			add_public_origin( origin );
 		http_.new_task_queue = [] { return new httplib::ThreadPool( kHttpWorkerThreads, 0, kHttpQueuedRequests ); };
-		http_.set_payload_max_length( 8192 );
+		http_.set_payload_max_length( kMaxRequestBodyBytes );
 		http_.set_read_timeout( 5, 0 );
 		http_.set_write_timeout( 30, 0 );
 		http_.set_keep_alive_max_count( 20 );
@@ -356,7 +360,7 @@ public:
 			return admit_remote( request, response ) ? httplib::Server::HandlerResponse::Unhandled
 				: httplib::Server::HandlerResponse::Handled;
 		} );
-		http_.set_exception_handler( [this] ( const auto &, auto &response, std::exception_ptr exception ) {
+		http_.set_exception_handler( [] ( const auto &, auto &response, std::exception_ptr exception ) {
 			try { if (exception) std::rethrow_exception( exception ); }
 			catch (const std::invalid_argument &error) { fail( response, 400, error.what() ); }
 			catch (const std::exception &error) { fail( response, 500, error.what() ); }

@@ -6,7 +6,9 @@
 // Record / Stop / Replay, as in the desktop viewer. Record keeps every view
 // request this page sends (viewHooks.sent in viewer.js); Replay sends them again
 // one after another, unchanged and without coalescing, and times each from its
-// dispatch to its complete frame. The server applies Pvue's rules
+// dispatch to its complete frame. The page moves to each recorded view as it is
+// sent, so its frame shows where it was recorded, and returns to the view the
+// replay started from. The server applies Pvue's rules
 // (Pvue/recording.h, ViewD's too): whether the recording fits the open slide
 // (/api/recording/check) and the report's text (/api/recording/report). The
 // recording is Pvue's recording text, kept in this browser.
@@ -154,6 +156,12 @@ function replayView(recorded) {
 		icc: iccEnabled(entry),
 		x: recorded.x, y: recorded.y, width: recorded.width, height: recorded.height, mpp: recorded.mpp,
 		halo: state.halo, replay: replay.next++};
+// The page shows where the recorded view was: centred on the request, at its
+// raster's mpp, so its frame lands one raster pixel per canvas pixel as it did
+// when recorded (its halo past the canvas). Not constrained: the recorded view
+// already was. changed() only redraws while the replay holds the viewer.
+	Object.assign(state, {x: recorded.x + recorded.width / 2, y: recorded.y + recorded.height / 2, mpp: recorded.mpp});
+	changed();
 	return new Promise(resolve => {
 		const started = performance.now();
 		let renderer = null;
@@ -176,6 +184,7 @@ async function startReplay() {
 	cancelRenderTimer();
 	updateControls();
 	const run = {times: [], failed: 0, incomplete: 0, renderers: new Set()};
+	const before = navView();
 	const started = performance.now();
 	for (let index = 0; index < recorded.length && !replay.cancel; ++index) {
 		showStatus(`Replaying ${index + 1} / ${recorded.length}…`);
@@ -187,6 +196,9 @@ async function startReplay() {
 	}
 	const cancelled = replay.cancel;
 	replay.running = false;
+// Back to the view the replay started from; changed() renders it if needed.
+	Object.assign(state, before);
+	changed();
 	updateControls();
 	const renderer = run.renderers.size === 1 ? [...run.renderers][0] === 'browser' ? 'the browser client' : 'the server'
 		: run.renderers.size ? 'the browser client and the server' : 'none';
