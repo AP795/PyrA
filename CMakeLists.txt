@@ -141,6 +141,7 @@ set(PYR_SOURCES
 	ipx_imd.cpp
 	ipx_layout.cpp
 	ipx_names.cpp
+	metaseries.cpp
 	ptf_write.cpp
 	ptf_subset.cpp
 	pyr_rt.cpp
@@ -175,6 +176,7 @@ set(PYR_HEADERS
 	img_tiff.h
 	ipx_imd.h
 	ipx_layout.h
+	metaseries.h
 	ipx_names.h
 	ptf_tags.h
 	ptf_write.h
@@ -392,6 +394,10 @@ if(BUILD_TESTING)
 	target_link_libraries(pyra_wsi_gallery_test PRIVATE Pyra::pyra pyra_core TIFF::TIFF)
 	add_test(NAME pyra_wsi_gallery COMMAND pyra_wsi_gallery_test "${PYRA_TEST_OUTPUT_DIRECTORY}/images")
 	set_tests_properties(pyra_wsi_gallery PROPERTIES FIXTURES_SETUP pyra_image_fixture TIMEOUT 60)
+	add_executable(pyra_metaseries_test Tests/metaseries_test.cpp)
+	target_link_libraries(pyra_metaseries_test PRIVATE pyra_core TIFF::TIFF)
+	add_test(NAME pyra_metaseries COMMAND pyra_metaseries_test "${PYRA_TEST_OUTPUT_DIRECTORY}/metaseries")
+	set_tests_properties(pyra_metaseries PROPERTIES TIMEOUT 60)
 	target_include_directories(pyra_jpeg_colour_test PRIVATE "${PYRA_CORE_SOURCE_DIR}")
 	target_link_libraries(pyra_jpeg_colour_test PRIVATE Pyra::pyra TIFF::TIFF)
 	add_test(NAME pyra_jpeg_colour COMMAND pyra_jpeg_colour_test "${PYRA_TEST_OUTPUT_DIRECTORY}/jpeg_colour")

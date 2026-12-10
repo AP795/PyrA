@@ -137,6 +137,54 @@ void sort_ipx_fields ( std::vector<IpxField> *fields )
 }
 
 
+void place_ipx_fields ( IpxLayout *layout )
+{
+	if (!layout || layout->fields.empty() || !( layout->mpp > 0.0 ))
+		return;
+	auto &fields = layout->fields;
+	const auto mpp = layout->mpp;
+	auto min_x = fields.front().origin_x_um;
+	auto min_y = fields.front().origin_y_um;
+	for (const auto &field : fields) {
+		min_x = (std::min)( min_x, field.origin_x_um );
+		min_y = (std::min)( min_y, field.origin_y_um );
+	}
+
+//
+// Rounded to whole mosaic pixels, which is what makes the conversion a copy: a
+// field's samples go in unchanged and only its origin moves, by at most half a
+// pixel. Placing at a fractional offset would mean interpolating, and every
+// measurement downstream would shift with it.
+	auto size = Dim2D<int>{ 0, 0 };
+	for (auto &field : fields) {
+		auto left = (int)std::lround( ( field.origin_x_um - min_x ) / mpp );
+		auto top = (int)std::lround( ( field.origin_y_um - min_y ) / mpp );
+		field.rect = { { left, top },
+			{ left + field.width, top + field.height } };
+		size.w = (std::max)( size.w, field.rect.br.x );
+		size.h = (std::max)( size.h, field.rect.br.y );
+	}
+	sort_ipx_fields( &fields );
+	layout->origin_x_um = min_x;
+	layout->origin_y_um = min_y;
+	layout->size = size;
+}
+
+
+void rescale_field_set_mpp ( IpxLayout *layout, double mpp )
+{
+	if (!layout || !( mpp > 0.0 ) || !( layout->mpp > 0.0 ))
+		return;
+	const auto old_mpp = layout->mpp;
+	for (auto &field : layout->fields) {
+		field.origin_x_um += 0.5 * field.width * ( old_mpp - mpp );
+		field.origin_y_um += 0.5 * field.height * ( old_mpp - mpp );
+	}
+	layout->mpp = mpp;
+	place_ipx_fields( layout );
+}
+
+
 bool scan_ipx_file_set ( const std::filesystem::path &directory,
 	std::string_view slide_name, IpxLayout *out, std::string *error )
 {
@@ -285,29 +333,6 @@ bool scan_ipx_file_set ( const std::filesystem::path &directory,
 	if (!( mpp > 0.0 ))
 		return set_error_local( error, "the file-set records no pixel size" );
 
-	auto min_x = fields.front().origin_x_um;
-	auto min_y = fields.front().origin_y_um;
-	for (const auto &field : fields) {
-		min_x = (std::min)( min_x, field.origin_x_um );
-		min_y = (std::min)( min_y, field.origin_y_um );
-	}
-
-//
-// Rounded to whole mosaic pixels, which is what makes the conversion a copy: a
-// field's samples go in unchanged and only its origin moves, by at most half a
-// pixel. Placing at a fractional offset would mean interpolating, and every
-// measurement downstream would shift with it.
-	auto size = Dim2D<int>{ 0, 0 };
-	for (auto &field : fields) {
-		auto left = (int)std::lround( ( field.origin_x_um - min_x ) / mpp );
-		auto top = (int)std::lround( ( field.origin_y_um - min_y ) / mpp );
-		field.rect = { { left, top },
-			{ left + field.width, top + field.height } };
-		size.w = (std::max)( size.w, field.rect.br.x );
-		size.h = (std::max)( size.h, field.rect.br.y );
-	}
-
-	sort_ipx_fields( &fields );
 	std::sort( channels.begin(), channels.end(), channel_less_local );
 
 	out->valid = true;
@@ -315,11 +340,11 @@ bool scan_ipx_file_set ( const std::filesystem::path &directory,
 	out->directory = directory;
 	out->source_directory = source_directory;
 	out->mpp = mpp;
-	out->origin_x_um = min_x;
-	out->origin_y_um = min_y;
-	out->size = size;
+	out->stated_mpp = mpp;
 	out->max_pixel_value = pixel_max_16;
-	for (const auto &field : fields)
+	out->fields = std::move( fields );
+	place_ipx_fields( out );
+	for (const auto &field : out->fields)
 		for (const auto &[channel, path] : field.planes) {
 			auto metadata = IpxImdMetadata{};
 			if (load_ipx_imd_metadata( path, &metadata )) {
@@ -333,7 +358,6 @@ bool scan_ipx_file_set ( const std::filesystem::path &directory,
 			}
 		}
 	out->channels = std::move( channels );
-	out->fields = std::move( fields );
 	auto rgb_reason = std::string{};
 	if (rgb_metadata_mismatch_count)
 		rgb_metadata_mismatch = std::format( "{} metadata mismatch(es); first: {}",

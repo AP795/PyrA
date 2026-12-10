@@ -84,6 +84,11 @@ struct TiffImageInfo {
 bool tiff_image_info ( const std::filesystem::path &path, TiffImageInfo *out,
 	std::string *error = nullptr );
 
+// The ImageDescription text of page `page` (0-based). False when the file is not a
+// readable TIFF, has no such page, or the page states no description.
+bool tiff_image_description ( const std::filesystem::path &path, std::string *out,
+	int page = 0 );
+
 // Decode the first page of the TIFF held in `bf` into `dst`, converting to
 // `pixeltype` by the tile-decode rules of pwhl.h (8-bit values widen unchanged,
 // 16-bit narrow by dropping the low byte).

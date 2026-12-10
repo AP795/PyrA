@@ -111,6 +111,11 @@ struct GalleryScanOptions {
 // footprint - at. Sizes the gutter, and must be what build_gallery_slide is given.
 // 0 = the default footprint step for the mosaic (tests, batch without a config).
 	float overview_mpp = 0.0f;
+//
+// Called on a MetaSeries set's layout before it is packed, so a host can replace
+// the stated pixel size with one measured from the fields' overlaps (WSIA:
+// priml::calibrate_field_set_mpp). Empty = the stated size. False refuses the scan.
+	std::function<bool ( IpxLayout *, std::string * )> prepare_field_set;
 };
 
 
@@ -176,7 +181,7 @@ bool gallery_from_ipx_layout ( const IpxLayout &layout,
 	const GalleryScanProgressCallback &progress = {} );
 
 // Scan `directory` into a manifest (not written). A directory holding an IPX set
-// goes through gallery_from_ipx_layout. False, reason in `error`, when nothing
+// or a MetaSeries well (metaseries.h) goes through gallery_from_ipx_layout. False, reason in `error`, when nothing
 // usable is there or the members disagree on their pixel size.
 bool scan_gallery_directory ( const std::filesystem::path &directory,
 	const GalleryScanOptions &options, GalleryManifest *out,

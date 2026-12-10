@@ -41,7 +41,16 @@ struct IpxField {
 //
 // Canonical channel name -> the ".IPX" holding it.
 	std::unordered_map<std::string, std::filesystem::path> planes;
+//
+// The field's own name when its source states one ("s7" for MetaSeries site 7);
+// empty for IPX, whose name comes from the member's file name.
+	std::string own_name;
 };
+
+
+// Where a file-set's fields and their metadata come from: an IPX/IMD set, or a
+// MetaXpress well whose TIFFs carry MetaSeries XML (metaseries.h).
+enum class FieldSetSource { Ipx, MetaSeries };
 
 
 // The full scale of an IPX channel, decided from its samples and never from its
@@ -59,6 +68,7 @@ inline int ipx_channel_range ( bool needs_uint16 )
 
 struct IpxLayout {
 	bool valid = false;
+	FieldSetSource source = FieldSetSource::Ipx;
 //
 // True as soon as one ".ipx" member is seen, whether or not the scan then
 // succeeds. It is what separates "there is no file-set here" - an ordinary image,
@@ -84,6 +94,12 @@ struct IpxLayout {
 // Microns per pixel, identical across every field in the set - see the uniform
 // gate in scan_ipx_file_set.
 	double mpp = 0.0;
+//
+// The pixel size the members state, and where `mpp` came from: "imd", "metaseries",
+// or "overlaps" once it was measured from the fields' own seams
+// (priml/field_scale.h), which replaces a stated size the stage contradicts.
+	double stated_mpp = 0.0;
+	std::string mpp_source = "imd";
 //
 // Stage position of mosaic pixel (0,0). The one number that converts between the
 // pyramid's frame and the acquisition's.
@@ -136,5 +152,17 @@ bool scan_ipx_file_set ( const std::filesystem::path &directory,
 // Sorted by (top, left), scene id last, so a later field wins where two overlap -
 // the rule pyr applies to overlapping tiles.
 void sort_ipx_fields ( std::vector<IpxField> *fields );
+
+
+// Place every field from its stage origin at `layout->mpp`: whole mosaic pixels
+// from the smallest origin, then the mosaic size, the layout origin and the sort.
+// The one placement rule of every field-set scan.
+void place_ipx_fields ( IpxLayout *layout );
+
+
+// Change the pixel size of a set whose stage positions name the field CENTRES
+// (MetaSeries): each origin moves so its centre stays where the stage put it, then
+// the fields are placed again.
+void rescale_field_set_mpp ( IpxLayout *layout, double mpp );
 
 } // namespace priml

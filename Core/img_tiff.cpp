@@ -532,6 +532,23 @@ bool tiff_compression_is_codec_strip ( uint16_t compression ) noexcept
 }
 
 
+bool tiff_image_description ( const std::filesystem::path &path, std::string *out,
+	int page )
+{
+	if (!out)
+		return false;
+	out->clear();
+	auto tif = open_file_local( path );
+	if (!tif || !TIFFSetDirectory( tif.get(), (tdir_t)page ))
+		return false;
+	const char *text = nullptr;
+	if (!TIFFGetField( tif.get(), TIFFTAG_IMAGEDESCRIPTION, &text ) || !text)
+		return false;
+	*out = text;
+	return true;
+}
+
+
 bool tiff_image_info ( const std::filesystem::path &path, TiffImageInfo *out,
 	std::string *error )
 {

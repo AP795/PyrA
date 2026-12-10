@@ -7,6 +7,7 @@
 #include "img_tiff.h"
 #include "ipx_imd.h"
 #include "ipx_names.h"
+#include "metaseries.h"
 #include "pyr_rt.h"
 #include "pyr_text.h"
 
@@ -389,6 +390,8 @@ std::string unique_zone_name_local ( const std::string &base,
 // grammar, and without the slide's name, which every field of the set repeats.
 std::string field_name_local ( const IpxField &field, const IpxLayout &layout )
 {
+	if (!field.own_name.empty())
+		return field.own_name;
 	auto name = std::string{};
 	for (const auto &channel : layout.channels) {
 		auto plane = field.planes.find( channel );
@@ -515,7 +518,7 @@ bool gallery_from_ipx_layout ( const IpxLayout &layout,
 	report = {};
 	report.manifest_path = layout.directory /
 		( layout.slide_name + std::string( kGalleryExtension ) );
-	report.mpp_source = "imd";
+	report.mpp_source = layout.mpp_source;
 
 	const auto fit = ipx_gallery_fit( layout );
 	report.note = fit.why;
@@ -577,7 +580,7 @@ bool gallery_from_ipx_layout ( const IpxLayout &layout,
 				!are_wh_eq( info.size, Dim2D{ field.width, field.height } ))
 			{
 				return set_error_local( error, "'" + utf8_local( path.filename() ) +
-					"' is not the 16-bit grey raster its .IMD describes" );
+					"' is not the 16-bit grey raster its metadata describes" );
 			}
 			auto member = GalleryMember{};
 			member.file = relative_utf8_local( path, directory );
@@ -667,6 +670,28 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 		if (!ipx_scanned)
 			return set_error_local( error, ipx_error );
 		return gallery_from_ipx_layout( ipx, options, out, &report, error, progress );
+	}
+
+//
+// A MetaSeries well likewise: its members are fields at stage positions. Probed on
+// one TIFF first, so an ordinary gallery pays one extra header read, not one per
+// member.
+	auto first_tiff = std::filesystem::path{};
+	for (const auto &entry : std::filesystem::directory_iterator( directory, ec )) {
+		if (entry.is_regular_file( ec ) && is_tiff_extension_local( entry.path() )) {
+			first_tiff = entry.path();
+			break;
+		}
+	}
+	ec.clear();
+	if (!first_tiff.empty() && is_metaseries_member( first_tiff )) {
+		auto well = IpxLayout{};
+		auto well_error = std::string{};
+		if (!scan_metaseries_file_set( directory, {}, &well, &well_error ))
+			return set_error_local( error, well_error );
+		if (options.prepare_field_set && !options.prepare_field_set( &well, error ))
+			return false;
+		return gallery_from_ipx_layout( well, options, out, &report, error, progress );
 	}
 
 	const auto manifest_path = gallery_manifest_path( directory );
