@@ -1,0 +1,55 @@
+# The analysis-plane display rules (plane_display.h), one case per line, checked
+# by tests/plane_display_test.cpp. Hosts building their own tables from these
+# rules (WSIA's priml::Lookup) must give the same bytes.
+#
+# window <value> <low> <high> <gamma> -> <display value>
+# The window maps onto 0..255 and truncates, as Core's narrow_to_8bit does.
+window 9 0 4095 1 -> 0
+window 2048 0 4095 1 -> 127
+window 4094 0 4095 1 -> 254
+window 4095 0 4095 1 -> 255
+window 5000 0 4095 1 -> 255
+window 51 50 200 1 -> 1
+window 125 50 200 1 -> 127
+window 200 50 200 1 -> 255
+window 50 50 200 1 -> 0
+window 128 0 255 0.5 -> 180
+window 128 0 255 2 -> 64
+window 64 32 160 2 -> 15
+window 1024 0 4095 0.5 -> 127
+# Float samples: any window, gamma included.
+window -1 0 1 1 -> 0
+window 0.5 0 1 1 -> 127
+window 0.25 -1 1 1 -> 159
+window 0.25 -1 1 0.5 -> 201
+window 0.25 -1 1 2 -> 99
+window nan 0 1 1 -> 0
+window inf 0 1 1 -> 0
+window -inf 0 1 1 -> 0
+# An empty window is one unit wide.
+window 5 5 5 1 -> 0
+window 6 5 5 1 -> 255
+#
+# palette <entry r> <entry g> <entry b> <display value> -> <r> <g> <b>
+# The entry gives the hue, the value the brightness of the largest component.
+palette 64 191 128 64 -> 21 64 43
+palette 200 55 128 200 -> 200 55 128
+palette 255 0 128 0 -> 0 0 0
+palette 0 0 0 100 -> 100 100 100
+palette 10 10 10 77 -> 77 77 77
+palette 255 128 0 128 -> 128 64 0
+#
+# contribution <channel colour component> <display value> -> <added>
+contribution 255 200 -> 200
+contribution 128 255 -> 128
+contribution 128 1 -> 1
+contribution 100 100 -> 39
+contribution 0 255 -> 0
+#
+# view <stats low> <stats high> <view low> <view high> -> <sample low> <sample high>
+# A window over a plane's 0..255 autoscale view, in the plane's own units.
+view -3.5 12.25 0 255 -> -3.5 12.25
+view -3.5 12.25 51 204 -> -0.35 9.1
+view 0 1 0 127.5 -> 0 0.5
+view 2 2 0 255 -> 2 2
+view 0 255 100 100 -> 100 101

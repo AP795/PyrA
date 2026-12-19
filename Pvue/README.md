@@ -21,6 +21,7 @@ headers supply the composition rule (`compose_rgb_from_channels`,
 | Part | Files |
 |---|---|
 | Display rule | `view_compose.h/.cpp`, `display_rgba.h` |
+| Analysis-plane display (window, gamma, palette, superposition) | `plane_display.h/.cpp` |
 | View limits and defaults | `pvue_view.h` |
 | Frame rules (halo, halo retry, coverage, overview) | `view_frame.h/.cpp` |
 | Navigation, minimap mapping, readouts | `view_nav.h/.cpp` |
@@ -75,7 +76,8 @@ pixel and the fit, or 1:1 for a plane smaller than the viewport. The viewport's
 edges stay on the plane; an axis along which the whole plane shows is centred
 (`nav_clamp`, `nav_constrain`). The WSIA viewers (wsia, wsia_web) navigate
 through the same functions, and the WSIA desktop minimap maps a point with
-`minimap_box` / `minimap_metric`; WSIA compiles `view_nav.cpp` and `view_recipe.cpp`.
+`minimap_box` / `minimap_metric`; WSIA compiles `view_nav.cpp`, `view_recipe.cpp` and
+`plane_display.cpp`.
 
 ## The display rule
 
@@ -101,9 +103,32 @@ open, so its colour entries are available with HTTP fallback and browser renderi
 `render_display(wsi, recipe, view, frame)` renders each recipe plane and composes
 a `Channels` recipe through `compose_rgb_from_channels`; it is INCOMPLETE when any
 plane is, and the missing tiles of all three accumulate. `render_plane` renders
-one plane through `display_rgba`. For integer samples with integral range it
-calls Core's `narrow_to_8bit`, which WSIA also uses
-(`test_display_rgba_equals_narrow_to_8bit`).
+one plane through `display_rgba`, plane_display's identity window: integer
+samples give Core's `narrow_to_8bit` (`test_display_rgba_equals_narrow_to_8bit`).
+
+### Analysis planes
+
+`plane_display.h` is how every viewer shows an analysis plane: WSIA's desktop
+view, wsia_web and the browser client. On plain data (a buffer and its
+`pyra_image_layout`), `plane_display_rgba` maps a plane through a
+`DisplayWindow` (low, high, gamma) and an optional 256-entry palette to RGBA8;
+`superpose_rgba` adds grey planes, each lit in its channel colour (pure R, G and
+B give the composite `compose_display` makes). The rules are inline, so a host's
+own tables are built from them, not from a copy (WSIA's `priml::Lookup` is
+`window_table`):
+
+- **window** (`window_to_8bit`): `(v - low) * 255 / (high - low)`, raised to
+  gamma on 0..1, truncated; non-finite samples are black. Float samples are
+  windowed directly, gamma included; integer samples through `window_table`,
+  whose window is at least one unit wide. `max_sample` caps integer samples.
+- **palette** (`palette_colour`): the entry for value v gives the hue, v the
+  brightness of its largest component; a grey palette shows grey.
+- **superposition** (`channel_contribution`): `(colour * v + 127) / 255` per
+  plane, summed and clamped.
+- **autoscale** (`plane_stats`, `autoscale_window`): the finite minimum and
+  maximum, computed once and carried with the plane.
+
+The cases are in `tests/vectors/plane_display.txt`.
 
 ### Embedded ICC profiles
 
