@@ -5,6 +5,7 @@
 #include "gallery.h"
 
 #include "ptf_tags.h"
+#include "staging.h"
 #include "wsi_formats.h"
 
 #include <algorithm>
@@ -384,8 +385,11 @@ bool write_gallery_manifest ( const std::filesystem::path &path,
 //
 // Written aside and renamed into place, so a failed write never leaves a
 // truncated manifest where a slide used to be.
-	auto temp = path;
-	temp += ".tmp";
+	auto staging = pyr::StagingDirectory{};
+	auto ec = std::error_code{};
+	if (!staging.create( path.parent_path(), ec ))
+		return set_error_local( error, "cannot stage '" + utf8_of_local( path ) + "': " + ec.message() );
+	const auto temp = staging.path() / "manifest.glr";
 	{
 		auto out = std::ofstream( temp, std::ios::binary | std::ios::trunc );
 		if (!out)
@@ -396,12 +400,9 @@ bool write_gallery_manifest ( const std::filesystem::path &path,
 		if (!out)
 			return set_error_local( error, "cannot write '" + utf8_of_local( temp ) + "'" );
 	}
-	auto ec = std::error_code{};
-	std::filesystem::rename( temp, path, ec );
-	if (ec) {
-		std::filesystem::remove( temp, ec );
-		return set_error_local( error, "cannot replace '" + utf8_of_local( path ) + "'" );
-	}
+	pyr::publish_file( temp, path, pyr::PublishPolicy::Replace, ec );
+	if (ec)
+		return set_error_local( error, "cannot replace '" + utf8_of_local( path ) + "': " + ec.message() );
 	return true;
 }
 

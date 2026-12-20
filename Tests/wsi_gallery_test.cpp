@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -379,6 +380,19 @@ void test_gallery_scan_refusal ( const std::filesystem::path &root, const char *
 }
 
 
+void test_gallery_preserves_unrelated_temp ( const std::filesystem::path &root )
+{
+	const auto path = image_gallery( root, "manifest_replace", ImageSpec{} );
+	auto unrelated = path;
+	unrelated += ".tmp";
+	std::ofstream( unrelated ) << "untouched";
+	require( make_gallery( path.parent_path() ) == path, "Gallery manifest path changed" );
+	auto value = std::string{};
+	std::ifstream( unrelated ) >> value;
+	require( value == "untouched", "Manifest writer reused an unowned temporary file" );
+}
+
+
 void test_gallery_several_members ( const std::filesystem::path &root )
 {
 	const auto directory = root / "cells";
@@ -458,6 +472,7 @@ int main ( int argc, char **argv )
 	run( "test_gallery_tiff_calibration_and_crop", [&] { test_gallery_tiff_calibration_and_crop( directory ); } );
 	run( "test_gallery_reduced_page_keeps_native", [&] { test_gallery_reduced_page_keeps_native( directory ); } );
 	run( "test_gallery_synthetic_pyramid", [&] { test_gallery_synthetic_pyramid( directory ); } );
+	run( "test_gallery_preserves_unrelated_temp", [&] { test_gallery_preserves_unrelated_temp( directory ); } );
 	run( "test_gallery_several_members", [&] { test_gallery_several_members( directory ); } );
 	run( "test_gallery_multipage_refused", [&] {
 		test_gallery_scan_refusal( directory, "stack", ImageSpec{}, "multi-page", true );

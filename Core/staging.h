@@ -12,6 +12,12 @@
 
 namespace pyr {
 
+// Atomically move a staged file or directory into a vacant name on its volume.
+// An existence check followed by a replacing rename would lose a concurrent export.
+void publish_new ( const std::filesystem::path &source,
+	const std::filesystem::path &target, std::error_code &ec );
+
+
 // Own only directories successfully reserved by this instance. Stage on the
 // destination volume so publication never needs a copy or a delete-first step.
 class StagingDirectory {
@@ -64,7 +70,7 @@ inline void publish_file ( const std::filesystem::path &source,
 	if (policy == PublishPolicy::Replace)
 		std::filesystem::rename( source, target, ec );
 	else
-		std::filesystem::create_hard_link( source, target, ec );
+		publish_new( source, target, ec );
 }
 
 } // namespace pyr

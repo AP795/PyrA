@@ -6,6 +6,8 @@
 
 #include "build_config.h"
 #include "dcm_write.h"
+#include "pyr_rt.h"
+#include "staging.h"
 
 #if USE_DCMTK
 #include "pyr_win.h"
@@ -60,28 +62,36 @@ std::vector<std::filesystem::path> dcm_series_paths ( const std::filesystem::pat
 }
 
 
-bool publish_dcm_pyramid ( const std::filesystem::path &input, DcmWriteStats *stats,
-	std::string *error, const std::function<bool ()> &cancelled )
+namespace {
+
+bool series_fail ( std::string *error, std::string message )
 {
-	const auto fail = [&]( const std::string &message ) { if (error) *error = message; return false; };
-	if (!stats || stats->instances.empty() || stats->representative != stats->instances.front())
-		return fail( "DICOM publication requires a verified staged representative" );
-	const auto entry = std::filesystem::absolute( input ).lexically_normal();
-	const auto auxiliary = dcm_pyramid_aux_directory( entry );
-	auto destinations = std::vector<std::filesystem::path>{ entry };
-	for (auto i = size_t{ 1 }; i < stats->instances.size(); ++i)
-		destinations.push_back( auxiliary / stats->instances[i].filename() );
+	if (error)
+		*error = std::move( message );
+	return false;
+}
+
+// A new pyramid publishes its visible entry last. Additional channels join
+// the existing directory in writer order. Both use the same lock and rollback.
+bool publish_instances ( DcmWriteStats &stats, const std::filesystem::path &directory,
+	const std::filesystem::path *entry, std::string *error, const std::function<bool ()> &cancelled )
+{
 	auto ec = std::error_code{};
-	for (auto i = size_t{}; i < destinations.size(); ++i) {
-		if (stats->instances[i].parent_path() != stats->representative.parent_path() ||
-			!std::filesystem::is_regular_file( stats->instances[i], ec ))
-			return fail( "missing or inconsistent staged DICOM object" );
-		if (std::filesystem::exists( destinations[i], ec ) || ec)
-			return fail( "DICOM output already exists or cannot be inspected: " + destinations[i].string() );
+	auto destinations = std::vector<std::filesystem::path>{};
+	destinations.reserve( stats.instances.size() );
+	for (const auto &source : stats.instances) {
+		if ((entry && source.parent_path() != stats.representative.parent_path()) ||
+			!std::filesystem::is_regular_file( source, ec ))
+			return series_fail( error, "missing or inconsistent staged DICOM object: " + pyr::path_to_utf8( source ) );
+		destinations.push_back( entry && destinations.empty() ? *entry : directory / source.filename() );
+		if (std::filesystem::exists( destinations.back(), ec ) || ec)
+			return series_fail( error, "DICOM output already exists or cannot be inspected: " +
+				pyr::path_to_utf8( destinations.back() ) );
 	}
+	auto representative = destinations.front();
 	struct Publication {
 		const std::vector<std::filesystem::path> &destinations;
-		std::filesystem::path auxiliary;
+		const std::filesystem::path &directory;
 		std::filesystem::path lock;
 		std::vector<size_t> placed;
 		bool made_directory = false;
@@ -90,36 +100,57 @@ bool publish_dcm_pyramid ( const std::filesystem::path &input, DcmWriteStats *st
 		~Publication () {
 			auto ignored = std::error_code{};
 			if (!committed)
-				for (auto i = placed.rbegin(); i != placed.rend(); ++i) std::filesystem::remove( destinations[*i], ignored );
-			if (owns_lock) std::filesystem::remove( lock, ignored );
-			if (made_directory && !committed) std::filesystem::remove( auxiliary, ignored );
+				for (auto i = placed.rbegin(); i != placed.rend(); ++i)
+					std::filesystem::remove( destinations[*i], ignored );
+			if (owns_lock)
+				std::filesystem::remove( lock, ignored );
+			if (made_directory && !committed)
+				std::filesystem::remove( directory, ignored );
 		}
 	};
-	auto publication = Publication{ destinations, {}, {}, {} };
-	publication.auxiliary = auxiliary;
-	publication.lock = auxiliary / ".dicom-publish";
+	auto publication = Publication{ destinations, directory, directory / ".dicom-publish", {} };
 	publication.placed.reserve( destinations.size() );
-	publication.made_directory = std::filesystem::create_directory( auxiliary, ec );
-	if (ec) return fail( "cannot create DICOM auxiliary directory: " + ec.message() );
+	if (entry) {
+		publication.made_directory = std::filesystem::create_directory( directory, ec );
+		if (ec)
+			return series_fail( error, "cannot create DICOM auxiliary directory: " + ec.message() );
+	}
 	publication.owns_lock = std::filesystem::create_directory( publication.lock, ec );
-	if (!publication.owns_lock || ec) return fail( "DICOM publication directory is busy or unavailable" );
-	const auto move = [&]( size_t i ) {
-		if (cancelled && cancelled()) return fail( "DICOM publication cancelled" );
-		if (std::filesystem::exists( destinations[i], ec ) || ec)
-			return fail( "refusing to replace a DICOM output: " + destinations[i].string() );
-		std::filesystem::rename( stats->instances[i], destinations[i], ec );
-		if (ec) return fail( "cannot publish DICOM object: " + ec.message() );
+	if (!publication.owns_lock)
+		return series_fail( error, "DICOM publication directory is busy or unavailable" );
+	const auto place = [&]( size_t i ) {
+		if (cancelled && cancelled())
+			return series_fail( error, "DICOM publication cancelled" );
+		pyr::publish_file( stats.instances[i], destinations[i], pyr::PublishPolicy::Create, ec );
+		if (ec)
+			return series_fail( error, "cannot publish DICOM object " +
+				pyr::path_to_utf8( destinations[i] ) + ": " + ec.message() );
 		publication.placed.push_back( i );
 		return true;
 	};
-	for (auto i = size_t{ 1 }; i < destinations.size(); ++i)
-		if (!move( i )) return false;
-	if (!move( 0 )) return false;
-	stats->instances = std::move( destinations );
-	stats->representative = entry;
+	for (size_t i = entry ? 1 : 0; i < destinations.size(); ++i)
+		if (!place( i ))
+			return false;
+	if (entry && !place( 0 ))
+		return false;
+	stats.instances.swap( destinations );
+	stats.representative.swap( representative );
 	publication.committed = true;
 	return true;
 }
+
+} // namespace
+
+
+bool publish_dcm_pyramid ( const std::filesystem::path &input, DcmWriteStats *stats,
+	std::string *error, const std::function<bool ()> &cancelled )
+{
+	if (!stats || stats->instances.empty() || stats->representative != stats->instances.front())
+		return series_fail( error, "DICOM publication requires a verified staged representative" );
+	const auto entry = std::filesystem::absolute( input ).lexically_normal();
+	return publish_instances( *stats, dcm_pyramid_aux_directory( entry ), &entry, error, cancelled );
+}
+
 
 std::filesystem::path dcm_pyramid_entry ( const std::filesystem::path &member )
 {
@@ -210,13 +241,6 @@ bool load_instance_header ( const std::filesystem::path &path, DcmFileFormat &fi
 }
 #endif
 
-
-bool series_fail ( std::string *error, std::string message )
-{
-	if (error)
-		*error = std::move( message );
-	return false;
-}
 
 } // namespace
 
@@ -392,46 +416,7 @@ bool publish_dcm_companions ( const std::filesystem::path &input, DcmWriteStats 
 	auto ec = std::error_code{};
 	const auto auxiliary = dcm_pyramid_aux_directory( entry );
 	const auto directory = std::filesystem::is_directory( auxiliary, ec ) ? auxiliary : entry.parent_path();
-	auto destinations = std::vector<std::filesystem::path>{};
-	for (const auto &staged : stats->instances) {
-		if (!std::filesystem::is_regular_file( staged, ec ))
-			return series_fail( error, "missing staged DICOM object: " + staged.string() );
-		destinations.push_back( directory / staged.filename() );
-		if (std::filesystem::exists( destinations.back(), ec ) || ec)
-			return series_fail( error, "DICOM output already exists or cannot be inspected: " +
-				destinations.back().string() );
-	}
-	struct Publication {
-		std::vector<std::filesystem::path> placed;
-		std::filesystem::path lock;
-		bool owns_lock = false;
-		bool committed = false;
-		~Publication () {
-			auto ignored = std::error_code{};
-			if (!committed)
-				for (auto i = placed.rbegin(); i != placed.rend(); ++i)
-					std::filesystem::remove( *i, ignored );
-			if (owns_lock)
-				std::filesystem::remove( lock, ignored );
-		}
-	};
-	auto publication = Publication{};
-	publication.lock = directory / ".dicom-publish";
-	publication.owns_lock = std::filesystem::create_directory( publication.lock, ec );
-	if (!publication.owns_lock || ec)
-		return series_fail( error, "DICOM publication directory is busy or unavailable" );
-	for (auto i = size_t{}; i < destinations.size(); ++i) {
-		if (std::filesystem::exists( destinations[i], ec ) || ec)
-			return series_fail( error, "refusing to replace a DICOM output: " + destinations[i].string() );
-		std::filesystem::rename( stats->instances[i], destinations[i], ec );
-		if (ec)
-			return series_fail( error, "cannot publish DICOM object: " + ec.message() );
-		publication.placed.push_back( destinations[i] );
-	}
-	stats->instances = std::move( destinations );
-	stats->representative = stats->instances.front();
-	publication.committed = true;
-	return true;
+	return publish_instances( *stats, directory, nullptr, error, {} );
 }
 
 

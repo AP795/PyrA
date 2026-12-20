@@ -551,6 +551,28 @@ void test_synthetic_can_encode_layouts ()
 }
 
 
+void test_synthetic_cancel_preserves_original ( const std::filesystem::path &directory )
+{
+	for (const bool untiled : { false, true }) {
+		const auto path = directory / (untiled ? "existing.tif" : "existing.ptf");
+		std::ofstream( path ) << "original";
+		auto options = small_options();
+		if (untiled) {
+			options.tile_edge = 0;
+			options.z_levels = 1;
+			options.codec = PYRA_CODEC_LZW;
+		}
+		options.progress = []( void *, uint64_t, uint64_t ) -> int { return 0; };
+		auto error = pyra_error{};
+		require( pyra_make_synthetic( &options, utf8( path ).c_str(), &error ) == PYRA_INCOMPLETE,
+			std::string( "Expected cancellation: " ) + error.message );
+		auto original = std::string{};
+		std::ifstream( path ) >> original;
+		require( original == "original", "Cancellation damaged the previous slide" );
+	}
+}
+
+
 void test_synthetic_cancel ( const std::filesystem::path &directory )
 {
 	const auto path = directory / "synthetic_cancelled.ptf";
@@ -594,6 +616,7 @@ int main ( int argc, char **argv )
 		run( "test_synthetic_census_lymphocyte_fraction", test_synthetic_census_lymphocyte_fraction );
 		run( "test_synthetic_codecs", [&] { test_synthetic_codecs( directory ); } );
 		run( "test_synthetic_cancel", [&] { test_synthetic_cancel( directory ); } );
+		run( "test_synthetic_cancel_preserves_original", [&] { test_synthetic_cancel_preserves_original( directory ); } );
 		run( "test_synthetic_untiled_lzw_round_trip", [&] { test_synthetic_untiled_lzw_round_trip( directory ); } );
 		run( "test_synthetic_untiled_jpeg", [&] { test_synthetic_untiled_jpeg( directory ); } );
 		run( "test_synthetic_untiled_invalid", [&] { test_synthetic_untiled_invalid( directory ); } );

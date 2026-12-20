@@ -134,6 +134,28 @@ void test_wsi_buffers_large_fixed_arena_preserves_pins ()
 }
 
 
+void test_wsi_buffers_large_fixed_pressure ()
+{
+	constexpr int slots = 2048;
+	auto loader = priml::WsiTifLoader{};
+	for (const auto topology : kTopologies) {
+		auto pyramid = priml::Ppyr{};
+		prepare_pyramid( pyramid, topology, slots + 1 );
+		pyramid.pxb_init_bytes = pyramid.pxb_cap_bytes = slots * kSlotBytes;
+		auto &tiles = pyramid.levels.front().tiles;
+		for (int i = 0; i < slots; ++i) {
+			require( acquire( loader, pyramid, 0, true, i ) >= 0, "Fixed pool setup failed" );
+			tiles[i].pin_count.store( 1 );
+		}
+		require( acquire( loader, pyramid, 0, true, slots ) < 0, "Pinned pool exceeded cap" );
+		tiles[slots - 1].pin_count.store( 0 );
+		require( acquire( loader, pyramid, 0, true, slots ) >= 0 &&
+			tiles[slots - 1].nixbuf < 0 && pyramid.pxb.allocated_bytes() <= pyramid.pxb_cap_bytes,
+			"Cannot recover a single free slot under pressure" );
+	}
+}
+
+
 void test_wsi_buffers_slot_release_retains_capacity ()
 {
 	auto pool = priml::BufferPool{};
@@ -443,6 +465,7 @@ bool run_wsi_buffers_tests ( std::ostream &console, std::ostream *file )
 	const auto tests = {
 		std::pair{ "test_wsi_buffers_slotless_read_assembles_once", &test_wsi_buffers_slotless_read_assembles_once },
 		std::pair{ "test_wsi_buffers_large_fixed_arena_preserves_pins", &test_wsi_buffers_large_fixed_arena_preserves_pins },
+		std::pair{ "test_wsi_buffers_large_fixed_pressure", &test_wsi_buffers_large_fixed_pressure },
 		std::pair{ "test_wsi_buffers_slot_release_retains_capacity", &test_wsi_buffers_slot_release_retains_capacity },
 		std::pair{ "test_wsi_buffers_trim_keeps_occupied_slots", &test_wsi_buffers_trim_keeps_occupied_slots },
 		std::pair{ "test_wsi_buffers_per_level_reclaims_unused_capacity", &test_wsi_buffers_per_level_reclaims_unused_capacity },

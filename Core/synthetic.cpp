@@ -8,6 +8,7 @@
 #include "dcm_write.h"
 #include "ptf_write.h"
 #include "pyr_rt.h"
+#include "staging.h"
 
 #include <algorithm>
 #include <atomic>
@@ -632,7 +633,7 @@ private:
 
 
 // The base level of plane 0 as an untiled TIFF, strip by strip.
-bool write_synthetic_image ( const std::string &filename_utf8, const SyntheticSlideSpec &spec,
+bool write_synthetic_image ( const std::filesystem::path &target, const SyntheticSlideSpec &spec,
 	const SyntheticProgress &progress, std::string *error )
 {
 	auto strips = TiffStripSpec{};
@@ -651,7 +652,7 @@ bool write_synthetic_image ( const std::string &filename_utf8, const SyntheticSl
 		++done;
 		return !progress || progress( done, total );
 	} );
-	return tiff_image_write_strips( pyr::path_from_utf8( filename_utf8 ), strips, fetch, error );
+	return tiff_image_write_strips( target, strips, fetch, error );
 }
 
 } // namespace
@@ -834,27 +835,19 @@ SyntheticCensus synthetic_census ( const SyntheticSlideSpec &spec, const Rtlbr<i
 }
 
 
-bool write_synthetic_slide ( const std::string &filename_utf8,
-	const SyntheticSlideSpec &spec, const SyntheticProgress &progress,
-	std::string *error )
+namespace {
+
+bool write_synthetic_ptf ( const std::filesystem::path &target,
+	const SyntheticSlideSpec &spec, const SyntheticProgress &progress, std::string *error )
 {
-	if (!synthetic_spec_valid( spec, error ))
-		return false;
-	if (synthetic_untiled( spec ))
-		return write_synthetic_image( filename_utf8, spec, progress, error );
 	const auto levels = synthetic_level_count( spec );
 	const auto total = stack_tile_count( spec, levels );
 
 	auto writer = PtfWriter{};
-	if (!writer.open( filename_utf8, error ))
+	if (!writer.open( pyr::path_to_utf8( target ), error ))
 		return false;
 	auto done = 0ll;
 	auto cancelled = false;
-	auto remove_partial = [&] {
-		writer.close( nullptr );
-		auto ignored = std::error_code{};
-		std::filesystem::remove( pyr::path_from_utf8( filename_utf8 ), ignored );
-	};
 	for (auto z = 0; z < spec.z_levels && !cancelled; ++z) {
 		for (auto level = 0; level < levels && !cancelled; ++level) {
 			auto level_spec = PtfLevelSpec{};
@@ -878,20 +871,36 @@ bool write_synthetic_slide ( const std::string &filename_utf8,
 						cancelled = true;
 					return true;
 				} );
-			if (!writer.add_level( level_spec, fetch, error )) {
-				remove_partial();
-				return false;
-			}
+			if (!writer.add_level( level_spec, fetch, error ))
+				return cancelled ? fail( error, "cancelled" ) : false;
 		}
 	}
-	if (cancelled) {
-		remove_partial();
-		return fail( error, "cancelled" );
-	}
-	if (!writer.close( error )) {
-		remove_partial();
+	return cancelled ? fail( error, "cancelled" ) : writer.close( error );
+}
+
+} // namespace
+
+
+bool write_synthetic_slide ( const std::string &filename_utf8,
+	const SyntheticSlideSpec &spec, const SyntheticProgress &progress,
+	std::string *error )
+{
+	if (!synthetic_spec_valid( spec, error ))
 		return false;
-	}
+	const auto target = pyr::path_from_utf8( filename_utf8 );
+	if (target.filename().empty())
+		return fail( error, "output filename is empty" );
+	auto staging = pyr::StagingDirectory{};
+	auto ec = std::error_code{};
+	if (!staging.create( target.parent_path(), ec ))
+		return fail( error, "cannot stage synthetic slide: " + ec.message() );
+	const auto staged = staging.path() / target.filename();
+	const auto write = synthetic_untiled( spec ) ? write_synthetic_image : write_synthetic_ptf;
+	if (!write( staged, spec, progress, error ))
+		return false;
+	pyr::publish_file( staged, target, pyr::PublishPolicy::Replace, ec );
+	if (ec)
+		return fail( error, "cannot publish synthetic slide '" + filename_utf8 + "': " + ec.message() );
 	return true;
 }
 
@@ -945,20 +954,13 @@ bool write_synthetic_dicom ( const std::filesystem::path &entry, const Synthetic
 	meta.serial = "SYNTHETIC";
 	meta.software = identity.product;
 
-	const auto stage_path = entry.parent_path() / ( ".pyra-generate-" + make_dcm_uid( meta.uid_root ) );
+	auto staging = pyr::StagingDirectory{};
 	auto ec = std::error_code{};
-	if (!std::filesystem::create_directory( stage_path, ec ))
-		return fail( error, "Cannot create DICOM staging directory: " + ( ec ? ec.message() : "already exists" ) );
-	struct StagingDirectory {
-		const std::filesystem::path &path;
-		~StagingDirectory () {
-			auto ignored = std::error_code{};
-			std::filesystem::remove_all( path, ignored );
-		}
-	} staging{ stage_path };
+	if (!staging.create( entry.parent_path(), ec ))
+		return fail( error, "Cannot create DICOM staging directory: " + ec.message() );
 
 	auto writer = DcmWriter{};
-	if (!writer.open( staging.path, meta, error ))
+	if (!writer.open( staging.path(), meta, error ))
 		return false;
 	const auto levels = synthetic_level_count( spec );
 	const auto total = stack_tile_count( spec, levels );

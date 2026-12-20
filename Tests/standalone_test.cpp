@@ -3,8 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "dcm_color.h"
+#include "dcm_series.h"
+#include "dcm_write.h"
 #include "img_codec.h"
 #include "ptf_write.h"
+#include "staging.h"
 #include "tiff_inc.h"
 #include "wsi.h"
 #include "wsi_session.h"
@@ -83,6 +86,95 @@ void test_img_codec_jp2k_lossless_round_trip ()
 				"Lossless JPEG 2000 changed a sample" );
 }
 #endif
+
+
+#if USE_JXL
+void test_jxl_destination_stride ()
+{
+	constexpr auto width = 17;
+	constexpr auto height = 11;
+	constexpr auto guard = uint16_t{ 0xffff };
+	auto source = priml::Pwhl<uint16_t>( { width, height } );
+	for (int y = 0; y < height; ++y)
+		for (int x = 0; x < width; ++x)
+			source.rowp( y )[x] = static_cast<uint16_t>( y * width + x );
+	auto bytes = std::vector<uint8_t>{};
+	auto error = std::string{};
+	auto options = priml::TileEncodeOptions{};
+	options.bits_per_sample = 12;
+	require( priml::encode_tile( priml::ImgCodec::Jxl, source, &bytes, options, &error ), error );
+	for (const int padding : { 0, 3, -1 }) {
+		auto buffer = std::vector<uint16_t>( (width + 3) * height + 2, guard );
+		auto dst = priml::TileDst<uint16_t>{};
+		dst.reserve = [&]( int w, int h, int &stride ) -> uint16_t * {
+			require( w == width && h == height, "JXL dimensions changed" );
+			stride = width + padding;
+			return buffer.data() + 1;
+		};
+		auto diag = priml::TileDiag{};
+		const auto ok = priml::decode_tile( bytes.data(), bytes.size(), priml::ColorHint::FromStream, dst, diag );
+		require( ok == (padding >= 0), "JXL destination stride check failed" );
+		if (ok)
+			for (int y = 0; y < height; ++y)
+				for (int x = 0; x < width; ++x) {
+					auto &sample = buffer[1 + y * (width + padding) + x];
+					require( sample == source.rowp( y )[x], "JXL samples changed" );
+					sample = guard;
+				}
+		require( std::all_of( buffer.begin(), buffer.end(), [=]( auto v ) { return v == guard; } ),
+			"JXL wrote outside the supplied rows" );
+	}
+}
+#endif
+
+
+void test_publication_competing_writers ( const std::filesystem::path &directory )
+{
+	auto staging = pyr::StagingDirectory{};
+	auto ec = std::error_code{};
+	require( staging.create( directory, ec ), ec.message() );
+	const auto target = staging.path() / "export";
+	auto publish = [&]( char id ) {
+		const auto source = staging.path() / std::string( 1, id );
+		std::ofstream( source ) << id;
+		auto result = std::error_code{};
+		pyr::publish_file( source, target, pyr::PublishPolicy::Create, result );
+		return result;
+	};
+	auto a = std::async( std::launch::async, publish, 'A' );
+	auto b = std::async( std::launch::async, publish, 'B' );
+	const auto first = a.get();
+	const auto second = b.get();
+	require( (!first && second == std::errc::file_exists) || (!second && first == std::errc::file_exists),
+		"Concurrent publication did not produce one winner" );
+	require( std::ifstream( target ).get() == (first ? 'B' : 'A'), "Published the losing file" );
+}
+
+
+void test_dcm_publication_late_collision ( const std::filesystem::path &directory )
+{
+	auto staging = pyr::StagingDirectory{};
+	auto ec = std::error_code{};
+	require( staging.create( directory, ec ), ec.message() );
+	const auto target = staging.path() / "entry.dcm";
+	const auto auxiliary = priml::dcm_pyramid_aux_directory( target );
+	auto stats = priml::DcmWriteStats{};
+	stats.representative = staging.path() / "native.dcm";
+	stats.instances = { stats.representative, staging.path() / "coarse.dcm" };
+	for (const auto &path : stats.instances)
+		std::ofstream( path ) << "staged";
+	auto error = std::string{};
+	auto calls = 0;
+	const auto ok = priml::publish_dcm_pyramid( target, &stats, &error, [&] {
+		if (++calls == 2) {
+			require( std::filesystem::exists( auxiliary / "coarse.dcm" ), "Entry preceded its companions" );
+			std::ofstream( target ) << "winner";
+		}
+		return false;
+	} );
+	require( !ok && calls == 2 && !error.empty() && std::ifstream( target ).get() == 'w' &&
+		!std::filesystem::exists( auxiliary ), "DICOM rollback damaged a competing export or leaked a partial series" );
+}
 
 
 void test_render_beyond_tile_budgets ( const std::filesystem::path &output )
@@ -394,6 +486,15 @@ int main ( int argc, char **argv )
 	passed &= run_case( "test_img_codec_jp2k_lossless_round_trip",
 		test_img_codec_jp2k_lossless_round_trip );
 #endif
+#if USE_JXL
+	passed &= run_case( "test_jxl_destination_stride", test_jxl_destination_stride );
+#endif
+	passed &= run_case( "test_publication_competing_writers", [&] {
+		test_publication_competing_writers( argv[1] );
+	} );
+	passed &= run_case( "test_dcm_publication_late_collision", [&] {
+		test_dcm_publication_late_collision( argv[1] );
+	} );
 	passed &= run_case( "test_render_beyond_tile_budgets", [&] {
 		test_render_beyond_tile_budgets( std::filesystem::path( argv[1] ) );
 	} );

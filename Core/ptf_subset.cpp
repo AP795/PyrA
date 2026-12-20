@@ -323,8 +323,7 @@ bool save_ptf_subset ( WsiSession &source, const Rtlbr<double> &metric_rect,
 		for (;;) {
 			const auto target = directory / pyr::path_from_utf8(
 				std::format( "sub_{}_{}.ptf", number, stem ) );
-// Linking the completed staged file publishes atomically without overwriting
-// a concurrent export, on both Windows and POSIX. Staging is on the same volume.
+// A concurrent export can claim this number. Retry only on a name collision.
 			auto ec = std::error_code{};
 			pyr::publish_file( stage, target, pyr::PublishPolicy::Create, ec );
 			if (!ec) {
