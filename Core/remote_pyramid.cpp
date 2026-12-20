@@ -521,7 +521,7 @@ void RemoteLoader::Close ( Ppyr &pyramid )
 }
 
 
-bool RemoteLoader::LoadTile ( Ppyr &pyramid, int level_no, int tile_no, unsigned )
+bool RemoteLoader::LoadTile ( Ppyr &pyramid, int level_no, int tile_no, unsigned, std::vector<uint8_t> * )
 {
 	if (level_no < 0 || level_no >= (int)pyramid.levels.size() ||
 		tile_no < 0 || tile_no >= (int)pyramid.levels[level_no].tiles.size())

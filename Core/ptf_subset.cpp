@@ -5,6 +5,7 @@
 #include "ptf_subset.h"
 
 #include "pyr_rt.h"
+#include "staging.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,13 +35,6 @@ bool fail ( std::string *error, const std::string &message )
 	if (error)
 		*error = "Save WSI subset: " + message;
 	return false;
-}
-
-
-std::string utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return { text.begin(), text.end() };
 }
 
 
@@ -156,7 +150,7 @@ bool write_base ( WsiSession &source, const std::filesystem::path &stage,
 	std::string *error, const PtfSubsetProgress &progress )
 {
 	auto writer = PtfWriter{};
-	if (!writer.open( utf8( stage ), error ))
+	if (!writer.open( pyr::path_to_utf8( stage ), error ))
 		return false;
 	auto completed = size_t{};
 	auto total = size_t{};
@@ -196,25 +190,13 @@ bool write_reduced ( const std::filesystem::path &stage,
 }
 
 
-class StagingDirectory {
-public:
-	std::filesystem::path path;
-	~StagingDirectory () {
-		if (!path.empty()) {
-			auto ignored = std::error_code{};
-			std::filesystem::remove_all( path, ignored );
-		}
-	}
-};
-
-
 uint64_t next_number ( const std::filesystem::path &directory,
 	const std::string &stem )
 {
 	auto highest = uint64_t{};
 	const auto suffix = "_" + stem + ".ptf";
 	for (const auto &entry : std::filesystem::directory_iterator( directory )) {
-		const auto name = utf8( entry.path().filename() );
+		const auto name = pyr::path_to_utf8( entry.path().filename() );
 		if (!name.starts_with( "sub_" ) || !name.ends_with( suffix ) ||
 			name.size() <= 4 + suffix.size())
 			continue;
@@ -253,13 +235,13 @@ bool append_ptf_reduced_levels ( const std::filesystem::path &path,
 		auto pyramid = Ppyr{};
 		pyramid.coarse_level_bytes = 0;
 		pyramid.use_pixbf = false;
-		auto loader = WsiLoader::Create( utf8( path ) );
+		auto loader = WsiLoader::Create( pyr::path_to_utf8( path ) );
 		const auto opened = visit_level_pixel_type( base.front().tags.pixel_type,
-			[&] ( auto pixel ) { return loader && loader->OpenFile<decltype( pixel )>( utf8( path ), pyramid ); } );
+			[&] ( auto pixel ) { return loader && loader->OpenFile<decltype( pixel )>( pyr::path_to_utf8( path ), pyramid ); } );
 		if (!opened)
 			return failed( "cannot reopen the written levels to generate reduced levels" );
 		auto writer = PtfWriter{};
-		if (!writer.open_append( utf8( path ), error ))
+		if (!writer.open_append( pyr::path_to_utf8( path ), error ))
 			return false;
 		auto completed = size_t{};
 		const auto total = (size_t)( 1 + ( size.w - 1 ) / kPtfDefaultTileEdge ) *
@@ -327,20 +309,13 @@ bool save_ptf_subset ( WsiSession &source, const Rtlbr<double> &metric_rect,
 			return false;
 		const auto source_path = std::filesystem::absolute( source.source_path() );
 		const auto directory = source_path.parent_path();
-		const auto stem = utf8( source_path.stem() );
+		const auto stem = pyr::path_to_utf8( source_path.stem() );
 		auto number = next_number( directory, stem );
-		auto staging = StagingDirectory{};
-		static auto sequence = std::atomic<uint64_t>{};
-		for (;;) {
-			const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-			auto candidate = directory / pyr::path_from_utf8(
-				std::format( ".ptf-subset-{}-{}", tick, sequence.fetch_add( 1 ) ) );
-			if (std::filesystem::create_directory( candidate )) {
-				staging.path = std::move( candidate );
-				break;
-			}
-		}
-		const auto stage = staging.path / "subset.ptf";
+		auto staging = pyr::StagingDirectory{};
+		auto stage_error = std::error_code{};
+		if (!staging.create( directory, stage_error ))
+			return fail( error, "cannot stage subset: " + stage_error.message() );
+		const auto stage = staging.path() / "subset.ptf";
 		auto saved = PtfSubsetResult{};
 		if (!write_base( source, stage, planes, &saved, error, progress ) ||
 			!write_reduced( stage, planes, options, &saved, error, progress ))
@@ -351,7 +326,7 @@ bool save_ptf_subset ( WsiSession &source, const Rtlbr<double> &metric_rect,
 // Linking the completed staged file publishes atomically without overwriting
 // a concurrent export, on both Windows and POSIX. Staging is on the same volume.
 			auto ec = std::error_code{};
-			std::filesystem::create_hard_link( stage, target, ec );
+			pyr::publish_file( stage, target, pyr::PublishPolicy::Create, ec );
 			if (!ec) {
 				saved.path = target;
 				break;

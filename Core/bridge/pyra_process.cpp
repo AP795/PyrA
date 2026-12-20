@@ -68,13 +68,6 @@ std::filesystem::path executable_directory ()
 }
 
 
-std::string path_utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return std::string( text.begin(), text.end() );
-}
-
-
 template <typename T>
 bool parse_number ( std::string_view text, T *out )
 {
@@ -190,7 +183,7 @@ int list_channels ( const std::filesystem::path &slide )
 	for (const auto &instance : instances)
 		std::cout << std::format( "{:<10} {:<24} {:<8} {}\n", instance.role,
 			instance.plane_name().empty() ? "(default)" : instance.plane_name(),
-			instance.derived_channel() ? "derived" : "", path_utf8( instance.path.filename() ) );
+			instance.derived_channel() ? "derived" : "", pyr::path_to_utf8( instance.path.filename() ) );
 	return 0;
 }
 

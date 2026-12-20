@@ -343,15 +343,20 @@ static bool ReadJxlBasicInfo ( const uint8_t *bf, size_t len,
 }
 
 
+template <typename Pixel>
 struct JxlDecodedPixels {
+	Pixel *target = nullptr;
+	int stride = 0;
+	bool direct = false;
 	JxlBasicInfo info{};
 	JxlPixelFormat format{};
 	std::vector<uint8_t> bytes;
 };
 
 
+template <typename Pixel>
 static bool DecodeJxlPixels ( const uint8_t *bf, size_t len,
-	JxlDataType data_type, JxlDecodedPixels *out, std::string *error )
+	JxlDataType data_type, JxlDecodedPixels<Pixel> *out, const TileDst<Pixel> &dst, std::string *error )
 {
 	if (!bf || len == 0 || !out)
 		return SetJxlError( error, "JPEG XL input is empty" );
@@ -422,13 +427,26 @@ static bool DecodeJxlPixels ( const uint8_t *bf, size_t len,
 				{
 					return SetJxlError( error, "JxlDecoderImageOutBufferSize failed" );
 				}
+				const auto w = int( out->info.xsize );
+				const auto h = int( out->info.ysize );
+				const auto channels = out->info.num_color_channels;
+				const auto pixel_bytes = channels * sizeof( channel_type<Pixel> );
+				if (bytes / pixel_bytes != size_t( w ) * h || bytes % pixel_bytes)
+					return SetJxlError( error, "JPEG XL output buffer size is inconsistent" );
+				out->stride = w;
 				try {
-					out->bytes.resize( bytes );
+					out->target = dst.reserve( w, h, out->stride );
+					if (!out->target || out->stride < w)
+						return SetJxlError( error, "JPEG XL destination allocation failed" );
+// Only packed rows with identical channel layout can receive the decoder output.
+					out->direct = out->stride == w && pixel_bytes == sizeof( Pixel );
+					if (!out->direct)
+						out->bytes.resize( bytes );
 				} catch (const std::bad_alloc &) {
 					return SetJxlError( error, "JPEG XL output buffer allocation failed" );
 				}
-				if (JxlDecoderSetImageOutBuffer( decoder.get(), &out->format,
-						out->bytes.data(), out->bytes.size() ) != JXL_DEC_SUCCESS)
+				void *buffer = out->direct ? static_cast<void *>( out->target ) : out->bytes.data();
+				if (JxlDecoderSetImageOutBuffer( decoder.get(), &out->format, buffer, bytes ) != JXL_DEC_SUCCESS)
 				{
 					return SetJxlError( error, "JxlDecoderSetImageOutBuffer failed" );
 				}
@@ -457,7 +475,7 @@ static bool DecodeJxlPixels ( const uint8_t *bf, size_t len,
 				have_image = true;
 				break;
 			case JXL_DEC_SUCCESS:
-				return have_info && have_image && !out->bytes.empty()
+				return have_info && have_image && out->target
 					? true : SetJxlError( error, "JPEG XL decode produced no image" );
 			case JXL_DEC_NEED_MORE_INPUT:
 				return SetJxlError( error, "truncated JPEG XL codestream" );
@@ -496,25 +514,20 @@ static sampletype JxlLuminance ( sampletype r, sampletype g, sampletype b )
 
 
 template <typename pixeltype>
-static bool CopyJxlPixels ( const JxlDecodedPixels &decoded,
-	const TileDst<pixeltype> &dst, std::string *error )
+static bool CopyJxlPixels ( const JxlDecodedPixels<pixeltype> &decoded )
 {
 	using sampletype = channel_type<pixeltype>;
 	static_assert( std::is_same_v<sampletype, uint8_t> ||
 		std::is_same_v<sampletype, uint16_t> || std::is_same_v<sampletype, float> );
 	static_assert( sizeof( Rgb8 ) == 3 && sizeof( Rgb16 ) == 6 );
 
-	auto w = (int)decoded.info.xsize;
-	auto h = (int)decoded.info.ysize;
-	auto channels = (int)decoded.info.num_color_channels;
-	auto expected = (size_t)w * (size_t)h * (size_t)channels * sizeof( sampletype );
-	if (decoded.bytes.size() != expected)
-		return SetJxlError( error, "JPEG XL output buffer size is inconsistent" );
-
-	auto stride = w;
-	auto *target = dst.reserve( w, h, stride );
-	if (!target || stride < w)
-		return SetJxlError( error, "JPEG XL destination allocation failed" );
+	if (decoded.direct)
+		return true;
+	const auto w = (int)decoded.info.xsize;
+	const auto h = (int)decoded.info.ysize;
+	const auto channels = (int)decoded.info.num_color_channels;
+	const auto stride = decoded.stride;
+	auto *target = decoded.target;
 	auto *samples = reinterpret_cast<const sampletype *>( decoded.bytes.data() );
 	for (auto y = 0; y < h; ++y) {
 		auto *row = target + (size_t)y * (size_t)stride;
@@ -544,10 +557,10 @@ template <typename pixeltype>
 static bool DecodeJxl ( const uint8_t *bf, size_t len,
 	const TileDst<pixeltype> &dst, TileDiag &diag )
 {
-	auto decoded = JxlDecodedPixels{};
+	auto decoded = JxlDecodedPixels<pixeltype>{};
 	auto error = std::string{};
-	if (!DecodeJxlPixels( bf, len, JxlDataTypeFor<pixeltype>(), &decoded, &error ) ||
-		!CopyJxlPixels( decoded, dst, &error ))
+	if (!DecodeJxlPixels( bf, len, JxlDataTypeFor<pixeltype>(), &decoded, dst, &error ) ||
+		!CopyJxlPixels( decoded ))
 	{
 		LogDecodeFailure( ImgCodec::Jxl, diag, bf, len, error.c_str() );
 		return false;
@@ -563,16 +576,20 @@ static bool DecodeJxlOwning ( const uint8_t *bf, size_t len,
 	if (!out)
 		return SetJxlError( error, "JPEG XL output image is null" );
 	auto dst = TileDst<pixeltype>{};
-	dst.reserve = [out] ( int w, int h, int &stride ) -> pixeltype * {
+	auto image = Pwhl<pixeltype>{};
+	dst.reserve = [out = &image] ( int w, int h, int &stride ) -> pixeltype * {
 		*out = Pwhl<pixeltype>( Dim2D<int>{ w, h } );
 		if (!out->p)
 			return nullptr;
 		stride = out->l;
 		return out->p;
 	};
-	auto decoded = JxlDecodedPixels{};
-	return DecodeJxlPixels( bf, len, JxlDataTypeFor<pixeltype>(), &decoded, error ) &&
-		CopyJxlPixels( decoded, dst, error );
+	auto decoded = JxlDecodedPixels<pixeltype>{};
+	if (!DecodeJxlPixels( bf, len, JxlDataTypeFor<pixeltype>(), &decoded, dst, error ))
+		return false;
+	CopyJxlPixels( decoded );
+	*out = std::move( image );
+	return true;
 }
 
 

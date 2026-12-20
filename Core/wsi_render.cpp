@@ -448,15 +448,9 @@ static void PaintTile ( const Rtlbr<int> &tile_rect, const PwhlView<pixeltype> *
 template <typename pixeltype>
 static int CompositeLoadedTilesDirectToRender ( WsiLoader &loader,
 	Ppyr &pyramid, const RenderPlan &plan,
-	Render<pixeltype> &render, int &decode_ok, int &decode_fail )
+	Render<pixeltype> &render, bool clear, int &decode_ok, int &decode_fail )
 {
-	if (plan.level_no < 0 || plan.level_no >= (int)pyramid.levels.size())
-		return 0;
 	auto &level = pyramid.levels[plan.level_no];
-	const auto clear = TilesPartitionFrame( level, plan );
-	if (!InitializeRender( plan, render, !clear ))
-		return 0;
-
 	for (auto tile_no : plan.tiles)
 		WaitForTileIdle( level.tiles[tile_no] );
 // Keep both compressed and existing decoded views stable through the batch.
@@ -528,27 +522,24 @@ static int CompositeLoadedTilesDirectToRender ( WsiLoader &loader,
 
 
 template <typename pixeltype>
-static bool CompositeReadyTilesToRender ( Ppyr &pyramid,
-	const RenderPlan &plan, Render<pixeltype> &render )
+static int CompositeReadyTilesToRender ( Ppyr &pyramid,
+	const RenderPlan &plan, Render<pixeltype> &render, bool clear )
 {
-	if (plan.level_no < 0 || plan.level_no >= (int)pyramid.levels.size())
-		return false;
 	auto &level = pyramid.levels[plan.level_no];
 	std::shared_lock pxb_guard( cache_lock( pyramid, true, plan.level_no ) );
 	auto &decoded_pool = cache_pool( pyramid, true, plan.level_no );
-	const auto clear = TilesPartitionFrame( level, plan );
-	if (!InitializeRender( plan, render, !clear ))
-		return false;
+	auto ready = 0;
 	for (auto tile_no : plan.tiles) {
 		auto &tile = level.tiles[tile_no];
 		if (tile.sts.load() == TileSts::Ready && tile_has_pixels( tile )) {
 			const auto view = tile_pixels<pixeltype>( tile, level, decoded_pool );
 			PaintTile( tile.lr, &view, render, clear );
+			++ready;
 		} else {
 			PaintTile<pixeltype>( tile.lr, nullptr, render, clear );
 		}
 	}
-	return true;
+	return ready;
 }
 
 
@@ -567,24 +558,6 @@ static int CountEmptyTiles ( const Ppyr &pyramid, const RenderPlan &plan )
 			empty++;
 	}
 	return empty;
-}
-
-
-static int CountReadyTiles ( const Ppyr &pyramid,
-	const RenderPlan &plan )
-{
-	if (plan.level_no < 0 || plan.level_no >= (int)pyramid.levels.size())
-		return 0;
-
-	const auto &level = pyramid.levels[plan.level_no];
-	auto ready = 0;
-	for (auto tile_no : plan.tiles) {
-		const auto &tile = level.tiles[tile_no];
-		if (tile.sts.load( std::memory_order_acquire ) == TileSts::Ready &&
-			tile_has_pixels( tile ))
-			ready++;
-	}
-	return ready;
 }
 
 
@@ -747,6 +720,7 @@ static Pwhl<pixeltype> SampleFromCachedTiles ( WsiLoader &loader, Ppyr &pyramid,
 	const auto render_t0 = std::chrono::steady_clock::now();
 	const auto plan = BuildRenderPlan( pyramid, level_no, subrect, &target );
 	if (!IsRenderPlanReasonableLocal( plan ) || plan.render_px.is_empty() ||
+		RenderBatchLimit( pyramid, level_no, plan.tiles.size() ) < plan.tiles.size() ||
 		!TilesPartitionFrame( level, plan ))
 		return {};
 
@@ -1087,35 +1061,51 @@ static bool PrepareRenderTilesLocal ( WsiLoader &loader,
 	if (plan.tiles.empty())
 		return InitializeRender( plan, render, true );
 
-	const auto pins = RenderTilePinGuard{ pyramid, plan };
-	EnsureTilesLoaded<pixeltype>( loader, pyramid, plan, pyr::next_version(),
-		stats->load_ok, stats->load_fail );
-
-	auto decode_batch_t0 = std::chrono::steady_clock::now();
-	auto decode_complete = true;
-	auto decoded = false;
+// Only the current batch is pinned. Keep the frame geometry, cache key,
+// coverage and paint order of the full plan across batch boundaries.
+	const auto clear = TilesPartitionFrame( pyramid.levels[level_index], plan );
+	if (!InitializeRender( plan, render, !clear ))
+		return false;
+	const auto stamp = pyr::next_version();
 	auto ready_tiles = 0;
-	if (pyramid.use_pixbf) {
-		decode_complete = EnsureTilesDecoded<pixeltype>( loader, pyramid, plan,
-			stats->decode_ok, stats->decode_fail );
-		pyramid.stats.decode_batch_ms += ElapsedMs( decode_batch_t0 );
-		decoded = CompositeReadyTilesToRender( pyramid, plan, render );
-		ready_tiles = CountReadyTiles( pyramid, plan );
-	}
+	auto paint = [&]( const RenderPlan &part ) {
+		const auto pins = RenderTilePinGuard{ pyramid, part };
+		EnsureTilesLoaded<pixeltype>( loader, pyramid, part, stamp,
+			stats->load_ok, stats->load_fail );
+		const auto started = std::chrono::steady_clock::now();
+		if (pyramid.use_pixbf) {
+			EnsureTilesDecoded<pixeltype>( loader, pyramid, part,
+				stats->decode_ok, stats->decode_fail );
+			pyramid.stats.decode_batch_ms += ElapsedMs( started );
+			ready_tiles += CompositeReadyTilesToRender( pyramid, part, render, clear );
+		}
+		else {
+			ready_tiles += CompositeLoadedTilesDirectToRender(
+				loader, pyramid, part, render, clear, stats->decode_ok, stats->decode_fail );
+			pyramid.stats.decode_batch_ms += ElapsedMs( started );
+		}
+	};
+	const auto limit = RenderBatchLimit( pyramid, level_index, plan.tiles.size() );
+	if (limit == plan.tiles.size())
+		paint( plan );
 	else {
-		ready_tiles = CompositeLoadedTilesDirectToRender(
-			loader, pyramid, plan, render,
-			stats->decode_ok, stats->decode_fail );
-		pyramid.stats.decode_batch_ms += ElapsedMs( decode_batch_t0 );
-		decode_complete = stats->decode_fail == 0;
-		decoded = ready_tiles > 0;
+		auto part = RenderPlan{};
+		part.level_no = level_index;
+		part.tiles.reserve( limit );
+		for (size_t first = 0; first < plan.tiles.size(); first += limit) {
+			const auto count = (std::min)( limit, plan.tiles.size() - first );
+			part.tiles.assign( plan.tiles.begin() + first, plan.tiles.begin() + first + count );
+			paint( part );
+		}
 	}
+	const auto decode_complete = stats->decode_fail == 0;
+	const auto decoded = ready_tiles > 0;
 	if (!pyramid.deferred_tiles || stats->decode_fail > stats->load_fail)
 		LogGenerateFailures( level_index, microns_per_pixel, plan,
 			stats->load_ok, stats->load_fail,
 			stats->decode_ok, stats->decode_fail,
 			ready_tiles, decoded );
-	if (decoded && ( decode_complete || ready_tiles > 0 ))
+	if (decoded)
 		return true;
 
 //

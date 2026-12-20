@@ -42,13 +42,6 @@ double seconds_since ( Clock::time_point start )
 }
 
 
-std::string path_utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return std::string( text.begin(), text.end() );
-}
-
-
 // An identifier of letters, digits, '_' and '-' derived from the plane name,
 // distinct from every identifier the series (or this run) already uses.
 std::string make_optical_id ( std::string_view name, std::vector<std::string> *used )
@@ -154,8 +147,8 @@ bool write_reduced_levels ( DcmWriter &writer, const std::filesystem::path from_
 		auto pyramid = Ppyr{};
 		pyramid.coarse_level_bytes = 0;
 		pyramid.use_pixbf = false;
-		auto loader = WsiLoader::Create( path_utf8( from_instance ) );
-		if (!loader || !loader->OpenFile<P>( path_utf8( from_instance ), pyramid ))
+		auto loader = WsiLoader::Create( pyr::path_to_utf8( from_instance ) );
+		if (!loader || !loader->OpenFile<P>( pyr::path_to_utf8( from_instance ), pyramid ))
 			return assemble_fail( error, std::format( "cannot reopen the written levels of '{}' for level {}{}",
 				from.channel, level, loader && !loader->open_error_.empty() ? ": " + loader->open_error_ : std::string{} ) );
 		const auto geometry = native_geometry_for_plane( pyramid, plane );

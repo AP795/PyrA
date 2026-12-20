@@ -82,6 +82,58 @@ const void *storage ( priml::Ppyr &pyramid, int level_no, bool decoded )
 }
 
 
+void test_wsi_buffers_slotless_read_assembles_once ()
+{
+	struct Loader final : priml::WsiLoader {
+		int calls_ = 0;
+		const char *VendorName () const override { return "test"; }
+		bool Open ( priml::Ppyr & ) override { return true; }
+		void Close ( priml::Ppyr & ) override {}
+		bool AssembleTile ( const priml::Level &, const priml::Tile &, uint8_t *dst,
+			size_t &size, unsigned ) override {
+			++calls_;
+			dst[0] = 17;
+			dst[1] = 31;
+			size = 2;
+			return true;
+		}
+	} loader;
+	auto pyramid = priml::Ppyr{};
+	prepare_pyramid( pyramid, priml::CacheTopology::PerPyramid );
+	pyramid.tbf_cap_bytes = 1;
+	auto &tile = pyramid.levels[0].tiles[0];
+	tile.fsz = 2;
+	for (auto state : { priml::TileSts::Empty, priml::TileSts::Ready }) {
+		tile.sts.store( state );
+		loader.calls_ = 0;
+		auto bytes = std::vector<uint8_t>{};
+		require( loader.ReadEncodedTile( pyramid, 0, 0, &bytes ) && loader.calls_ == 1 &&
+			bytes == std::vector<uint8_t>{ 17, 31 } && tile.sts.load() == state && tile.ninbuf < 0,
+			"Slotless read reassembled the tile or changed its state" );
+	}
+}
+
+
+void test_wsi_buffers_large_fixed_arena_preserves_pins ()
+{
+	constexpr int slots = 2048;
+	auto loader = priml::WsiTifLoader{};
+	auto pyramid = priml::Ppyr{};
+	prepare_pyramid( pyramid, priml::CacheTopology::PerPyramid, slots + 1 );
+	pyramid.pxb_init_bytes = pyramid.pxb_cap_bytes = slots * kSlotBytes;
+	auto &tiles = pyramid.levels.front().tiles;
+	for (int i = 0; i < slots; ++i) {
+		require( acquire( loader, pyramid, 0, true, i ) >= 0, "Arena setup failed" );
+		tiles[i].last_use.store( i + 1 );
+	}
+	tiles[0].pin_count.store( 1 );
+	require( acquire( loader, pyramid, 0, true, slots ) >= 0 &&
+		tiles[0].nixbuf >= 0 && tiles[1].nixbuf < 0 && tiles[2].nixbuf < 0 &&
+		tiles[slots - 1].nixbuf >= 0 && pyramid.pxb.allocated_bytes() == slots * kSlotBytes,
+		"Fixed arena did not free the oldest unpinned batch" );
+}
+
+
 void test_wsi_buffers_slot_release_retains_capacity ()
 {
 	auto pool = priml::BufferPool{};
@@ -389,6 +441,8 @@ void test_wsi_buffers_topology_ids ()
 bool run_wsi_buffers_tests ( std::ostream &console, std::ostream *file )
 {
 	const auto tests = {
+		std::pair{ "test_wsi_buffers_slotless_read_assembles_once", &test_wsi_buffers_slotless_read_assembles_once },
+		std::pair{ "test_wsi_buffers_large_fixed_arena_preserves_pins", &test_wsi_buffers_large_fixed_arena_preserves_pins },
 		std::pair{ "test_wsi_buffers_slot_release_retains_capacity", &test_wsi_buffers_slot_release_retains_capacity },
 		std::pair{ "test_wsi_buffers_trim_keeps_occupied_slots", &test_wsi_buffers_trim_keeps_occupied_slots },
 		std::pair{ "test_wsi_buffers_per_level_reclaims_unused_capacity", &test_wsi_buffers_per_level_reclaims_unused_capacity },

@@ -24,7 +24,18 @@
 
 namespace priml {
 
-bool WsiLoader::RecacheEncodedTile ( Ppyr &pyramid, int level_no, int tile_no )
+bool WsiLoader::LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
+	unsigned worker_idx, std::vector<uint8_t> *bypass )
+{
+	return LoadCompressedTile( pyramid, level_no, tile_no, worker_idx,
+		[this] ( const Level &level, const Tile &tile, uint8_t *dest, size_t &pos, unsigned worker ) {
+			return AssembleTile( level, tile, dest, pos, worker );
+		}, bypass );
+}
+
+
+bool WsiLoader::RecacheEncodedTile ( Ppyr &pyramid, int level_no, int tile_no,
+	std::vector<uint8_t> &bypass )
 {
 	auto &level = pyramid.levels[level_no];
 	auto &tile = level.tiles[tile_no];
@@ -35,8 +46,10 @@ bool WsiLoader::RecacheEncodedTile ( Ppyr &pyramid, int level_no, int tile_no )
 	if (!AssembleTile( level, tile, scratch, size, 0 ) || size == 0 || size > level.tile_buffer_bytes)
 		return false;
 	const auto slot = AcquireTileBfSlot( pyramid, level_no, tile_no, size );
-	if (slot < 0)
-		return false;
+	if (slot < 0) {
+		bypass.assign( scratch, scratch + size );
+		return true;
+	}
 	{
 		auto guard = std::shared_lock( cache_lock( pyramid, false, level_no ) );
 		std::memcpy( cache_pool( pyramid, false, level_no ).slot_ptr( slot ), scratch, size );
@@ -79,10 +92,11 @@ bool WsiLoader::ReadEncodedTile ( Ppyr &pyramid, int level_no, int tile_no,
 	if (!cached) {
 // Empty: the loader's own load path, as a render would take it. Ready: decoded
 // pixels outlived the compressed slot, so only the slot is refilled.
-		if (status == TileSts::Empty)
-			(void)LoadTile( pyramid, level_no, tile_no );
-		else if (status == TileSts::Ready)
-			(void)RecacheEncodedTile( pyramid, level_no, tile_no );
+		const auto ok = status == TileSts::Empty
+			? LoadTile( pyramid, level_no, tile_no, 0, bytes )
+			: status == TileSts::Ready && RecacheEncodedTile( pyramid, level_no, tile_no, *bytes );
+		if (!ok)
+			return fail( "Cannot read compressed source tile without decoding" );
 		cached = tile.ninbuf >= 0 && tile.bf_sz > 0;
 		if (cached)
 			++pyramid.stats.tile_loads;
@@ -93,24 +107,14 @@ bool WsiLoader::ReadEncodedTile ( Ppyr &pyramid, int level_no, int tile_no,
 		bytes->assign( slot, slot + tile.bf_sz );
 		return true;
 	}
-// No slot could be had (the budget is smaller than a slot, or taken by tiles in
-// use): read past the cache rather than fail the request, and count it - the
-// compressed budget is too small for this workflow.
-// Logged once per slide; the count says how often.
+	if (bytes->empty())
+		return fail( "Missing compressed source tile" );
+// Assembly succeeded, but insertion failed. The caller already owns the bytes.
 	if (++pyramid.stats.compressed_cache_bypasses == 1)
 		pyr::plog( "wsi tile bypass: lvl=%d tile=%d alloc=%zu used=%d/%d cap=%zu reason=no compressed slot; "
 			"encoded tile read past the cache, the compressed budget is too small (later bypasses only counted)\n",
 			level_no, tile_no, pyramid.tbf.allocated_bytes(), pyramid.tbf.used_slots(), pyramid.tbf.num_slots(),
 			pyramid.tbf_cap_bytes );
-	bytes->resize( level.tile_buffer_bytes );
-	auto size = size_t{};
-	if (!AssembleTile( level, tile, bytes->data(), size, 0 ) ||
-		size == 0 || size > bytes->size())
-	{
-		bytes->clear();
-		return fail( "Cannot read compressed source tile without decoding" );
-	}
-	bytes->resize( size );
 	++pyramid.stats.tile_loads;
 	return true;
 }
@@ -334,7 +338,9 @@ static bool DecodeReservedTile ( WsiLoader &/*loader*/,
 	auto dst = TileDst<pixeltype>{};
 // The slot is already sized for this level's tiles, so the codec writes its
 // pixels directly into it - no intermediate surface.
-	dst.reserve = [&tile, pix_ptr] ( int w, int h, int &stride ) -> pixeltype * {
+	dst.reserve = [&tile, &level, pix_ptr] ( int w, int h, int &stride ) -> pixeltype * {
+		if (w <= 0 || h <= 0 || w > level.tile_w || h > level.tile_h)
+			return nullptr;
 		tile.pbd_w = w;
 		tile.pbd_h = h;
 		tile.pbd_l = w;

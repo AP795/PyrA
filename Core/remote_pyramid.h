@@ -77,7 +77,7 @@ public:
 // Records the tile as missing; never reads. A tile already put is Loaded and is
 // not asked for.
 	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
+		unsigned worker_idx = 0, std::vector<uint8_t> *bypass = nullptr ) override;
 
 // Builds the sister pyramid from a geometry blob. The caller sets the cache
 // options on `pyramid` beforehand, as for OpenFile.

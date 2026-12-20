@@ -420,16 +420,6 @@ void GalleryLoader::Close ( Ppyr &pyramid )
 }
 
 
-bool GalleryLoader::LoadTile ( Ppyr &pyramid, int level_no,
-	int tile_no, unsigned worker_idx )
-{
-	return this->LoadCompressedTile( pyramid, level_no, tile_no, worker_idx,
-		[this] ( const Level &level, const Tile &tile, uint8_t *dest, size_t &pos, unsigned worker ) {
-			return AssembleTile( level, tile, dest, pos, worker );
-		} );
-}
-
-
 bool GalleryLoader::AssembleTile ( const Level &level, const Tile &tile, uint8_t *dest,
 	size_t &pos, unsigned /*worker*/ )
 {

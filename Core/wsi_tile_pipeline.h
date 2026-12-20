@@ -35,6 +35,11 @@ inline TileSts WaitForTileIdle ( Tile &tile ) {
 }
 
 
+// Largest contiguous group whose compressed and decoded tiles can stay pinned
+// together. A single tile that cannot fit still takes the normal failure path.
+size_t RenderBatchLimit ( const Ppyr &pyramid, int level_no, size_t count );
+
+
 struct RenderPlan {
 	int level_no = -1;
 	Rtlbr<int> request_px = {{0, 0}, {0, 0}};

@@ -85,6 +85,62 @@ void test_img_codec_jp2k_lossless_round_trip ()
 #endif
 
 
+void test_render_beyond_tile_budgets ( const std::filesystem::path &output )
+{
+	const auto path = ( output / "bounded.ptf" ).string();
+	auto error = std::string{};
+	auto writer = priml::PtfWriter{};
+	require( writer.open( path, &error ), "PTF open: " + error );
+	auto spec = priml::PtfLevelSpec{};
+	spec.tags.valid = true;
+	spec.tags.mpp = 1.0;
+	spec.tags.pixel_type = priml::LevelPixelType::Gray8;
+	spec.tags.max_pixel_value = 255;
+	spec.tile = { kTestEdge, kTestEdge };
+	spec.size = { 5 * kTestEdge, 2 * kTestEdge };
+	spec.codec = priml::ImgCodec::Jpeg;
+	spec.encode.quality = priml::kImageDefaultLossyQuality;
+	auto value = []( int x, int y ) { return 20 + 10 * ( x / kTestEdge + 5 * ( y / kTestEdge ) ); };
+	auto fetch = priml::PtfTileFetch<uint8_t>(
+		[&]( const priml::Rtlbr<int> &box, priml::Pwhl<uint8_t> *tile ) {
+			std::fill( tile->buf.begin(), tile->buf.end(), uint8_t( value( box.tl.x, box.tl.y ) ) );
+			return true;
+		} );
+	require( writer.add_level( spec, fetch, &error ) && writer.close( &error ), "PTF write: " + error );
+
+	for (auto topology : { priml::CacheTopology::PerPyramid, priml::CacheTopology::PerLevel }) {
+		for (bool decoded : { true, false }) {
+			auto pyramid = priml::Ppyr{};
+			pyramid.cache_topology = topology;
+			pyramid.use_pixbf = decoded;
+			pyramid.use_pixbf_auto = false;
+			pyramid.pxb_cap_bytes = 3 * kTestEdge * kTestEdge;
+			auto loader = priml::WsiLoader::Create( path );
+			require( loader && loader->OpenFile<uint8_t>( path, pyramid ), "Cannot open tiled fixture" );
+			if (!decoded)
+				pyramid.tbf_cap_bytes = pyramid.levels.front().tile_buffer_bytes;
+			auto render = priml::Render<uint8_t>{};
+			for (bool persistent : { false, true, true }) {
+				const auto frame = loader->Generate<uint8_t>( pyramid, persistent ? &render : nullptr,
+					1.0f, pyramid.mrct, &spec.size );
+				require( frame.w == spec.size.w && frame.h == spec.size.h &&
+					!pyramid.stats.incomplete_renders && !pyramid.stats.dropped_tiles,
+					"Render larger than the cache lost tiles" );
+				for (int y = 0; y < frame.h; ++y)
+					for (int x = 0; x < frame.w; ++x)
+						require( std::abs( int( frame.rowp( y )[x] ) - value( x, y ) ) <= kJpegTolerance,
+							"Earlier batch was lost or misplaced" );
+			}
+			require( pyramid.pxb.allocated_bytes() <= pyramid.pxb_cap_bytes &&
+				pyramid.tbf.allocated_bytes() <= pyramid.tbf_cap_bytes, "Render exceeded budget" );
+			for (const auto &tile : pyramid.levels.front().tiles)
+				require( tile.pin_count.load() == 0, "Batch leaked pins" );
+			loader->Close( pyramid );
+		}
+	}
+}
+
+
 void test_ptf_write_render_round_trip ( const std::filesystem::path &output )
 {
 	const auto path = ( output / "standalone.ptf" ).string();
@@ -338,6 +394,9 @@ int main ( int argc, char **argv )
 	passed &= run_case( "test_img_codec_jp2k_lossless_round_trip",
 		test_img_codec_jp2k_lossless_round_trip );
 #endif
+	passed &= run_case( "test_render_beyond_tile_budgets", [&] {
+		test_render_beyond_tile_budgets( std::filesystem::path( argv[1] ) );
+	} );
 	passed &= run_case( "test_ptf_write_render_round_trip", [&] {
 		test_ptf_write_render_round_trip( std::filesystem::path( argv[1] ) );
 	} );

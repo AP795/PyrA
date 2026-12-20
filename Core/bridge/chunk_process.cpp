@@ -9,6 +9,7 @@
 #include "chunk_pyramid.h"
 #include "dcm_series.h"
 #include "pyr_rt.h"
+#include "staging.h"
 #include "wsi.h"
 #include "wsi_session.h"
 
@@ -84,25 +85,6 @@ double seconds_since ( Clock::time_point start )
 {
 	return std::chrono::duration<double>( Clock::now() - start ).count();
 }
-
-
-std::string path_utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return std::string( text.begin(), text.end() );
-}
-
-
-class StagingDirectory {
-public:
-	std::filesystem::path path;
-	~StagingDirectory () {
-		if (!path.empty()) {
-			auto ignored = std::error_code{};
-			std::filesystem::remove_all( path, ignored );
-		}
-	}
-};
 
 
 // Samples of one source pixel type as the wire carries them.
@@ -209,7 +191,7 @@ bool run_prepare ( WsiSession &session, const SourcePlane &source, const ChunkPr
 	prepared->mpp = mpp;
 	prepared->scale_x = (double)dims.w / source.size.w;
 	prepared->scale_y = (double)dims.h / source.size.h;
-	prepared->script = path_utf8( options.prepare_script.filename() );
+	prepared->script = pyr::path_to_utf8( options.prepare_script.filename() );
 	prepared->sha256 = worker.hello( "sha256" );
 	const auto plane = (size_t)dims.w * dims.h;
 	auto offset = size_t{};
@@ -566,7 +548,7 @@ bool run_chunks ( ChunkRun &run, std::vector<std::unique_ptr<BridgeWorker>> &wor
 
 bool validate_options ( const std::filesystem::path &slide, const ChunkProcessOptions &options, std::string *error )
 {
-	auto extension = path_utf8( slide.extension() );
+	auto extension = pyr::path_to_utf8( slide.extension() );
 	std::transform( extension.begin(), extension.end(), extension.begin(),
 		[] ( unsigned char c ) { return (char)std::tolower( c ); } );
 #if !USE_DCMTK
@@ -585,11 +567,11 @@ bool validate_options ( const std::filesystem::path &slide, const ChunkProcessOp
 		return process_fail( error, "halo, chunk size, worker count and prepare resolution cannot be negative" );
 	auto ec = std::error_code{};
 	if (!std::filesystem::is_regular_file( options.process_script, ec ))
-		return process_fail( error, "process script not found: " + path_utf8( options.process_script ) );
+		return process_fail( error, "process script not found: " + pyr::path_to_utf8( options.process_script ) );
 	if (!options.prepare_script.empty() && !std::filesystem::is_regular_file( options.prepare_script, ec ))
-		return process_fail( error, "prepare script not found: " + path_utf8( options.prepare_script ) );
+		return process_fail( error, "prepare script not found: " + pyr::path_to_utf8( options.prepare_script ) );
 	if (!std::filesystem::is_regular_file( options.worker_script, ec ))
-		return process_fail( error, "bridge worker not found: " + path_utf8( options.worker_script ) );
+		return process_fail( error, "bridge worker not found: " + pyr::path_to_utf8( options.worker_script ) );
 	return true;
 }
 
@@ -821,7 +803,7 @@ bool process_dcm_chunks ( const std::filesystem::path &input, const ChunkProcess
 		const auto python = options.python.empty() ? default_bridge_python() : options.python;
 		auto session = WsiSession{};
 		if (!session.open( slide ))
-			return process_fail( error, "cannot open the slide: " + path_utf8( slide ) );
+			return process_fail( error, "cannot open the slide: " + pyr::path_to_utf8( slide ) );
 		auto source = SourcePlane{};
 		auto names = std::set<std::string>{};
 		auto optical_ids = std::vector<std::string>{};
@@ -858,14 +840,14 @@ bool process_dcm_chunks ( const std::filesystem::path &input, const ChunkProcess
 		if (python_jobs == 0)
 			return process_fail( error, "every chunk was skipped: no source frame or roi pixel to process" );
 		run.chunk_levels = in_chunk_levels( chunk_tiles, reduced_level_count( source.size, source.tile ) );
-		auto staging = StagingDirectory{};
-		staging.path = slide.parent_path() / pyr::path_from_utf8( std::format( ".pyra-process-{}",
-			Clock::now().time_since_epoch().count() ) );
-		std::filesystem::create_directories( staging.path );
-		const auto spool_path = staging.path / "frames.spool";
+		auto staging = pyr::StagingDirectory{};
+		auto stage_error = std::error_code{};
+		if (!staging.create( slide.parent_path(), stage_error ))
+			return process_fail( error, "cannot stage chunks: " + stage_error.message() );
+		const auto spool_path = staging.path() / "frames.spool";
 		auto spool = std::ofstream( spool_path, std::ios::binary );
 		if (!spool)
-			return process_fail( error, "cannot create the frame spool in " + path_utf8( staging.path ) );
+			return process_fail( error, "cannot create the frame spool in " + pyr::path_to_utf8( staging.path() ) );
 
 		const auto chunks_started = Clock::now();
 		const auto hardware = std::max( 2u, std::thread::hardware_concurrency() );
@@ -895,13 +877,13 @@ bool process_dcm_chunks ( const std::filesystem::path &input, const ChunkProcess
 
 		auto assembly = AssemblyInput{};
 		assembly.slide = slide;
-		assembly.staging = staging.path;
+		assembly.staging = staging.path();
 		assembly.spool = spool_path;
 		assembly.options = &options;
 		assembly.source = &source;
 		assembly.prepared = has_prepare ? &prepared : nullptr;
 		assembly.index = &index;
-		assembly.process_script = path_utf8( options.process_script.filename() );
+		assembly.process_script = pyr::path_to_utf8( options.process_script.filename() );
 		assembly.process_sha256 = process_sha256;
 		assembly.params = params;
 		assembly.chunk = chunk;

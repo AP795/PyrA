@@ -174,10 +174,11 @@ public:
 	virtual const char *VendorName () const = 0;
 
 // Load + Assemble: reads raw data from file into TileBf slot with header prepended.
-// Format-specific (virtual). Must set tile.ninbuf, tile.bf_sz, tile.sts = Loaded.
+// A caller requesting encoded bytes may accept an uncached result in bypass.
+// The remote loader overrides this to record missing tiles.
 // worker_idx selects the file handle (0 = main, 1+ = pool per-thread handles).
 	virtual bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) = 0;
+		unsigned worker_idx = 0, std::vector<uint8_t> *bypass = nullptr );
 
 // Reads an assembled compressed tile without decoding it, through the
 // compressed cache like a render: a cached tile is copied from its slot, any
@@ -261,13 +262,13 @@ protected:
 
 	template <typename AssembleFn>
 	bool LoadCompressedTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx, AssembleFn assemble )
+		unsigned worker_idx, AssembleFn assemble, std::vector<uint8_t> *bypass = nullptr )
 	{
-		if (level_no >= (int)pyramid.levels.size())
+		if (level_no < 0 || level_no >= (int)pyramid.levels.size())
 			return false;
 
 		auto &level = pyramid.levels[level_no];
-		if (tile_no >= (int)level.tiles.size())
+		if (tile_no < 0 || tile_no >= (int)level.tiles.size())
 			return false;
 
 		auto &tile = level.tiles[tile_no];
@@ -316,6 +317,11 @@ protected:
 
 		auto slot = AcquireTileBfSlot( pyramid, level_no, tile_no, pos );
 		if (slot < 0) {
+			if (bypass) {
+				tile.sts.store( TileSts::Empty, std::memory_order_release );
+				bypass->assign( scratch, scratch + pos );
+				return true;
+			}
 			pyr::plog(
 				"wsi tile fail: stage=tilebf-alloc lvl=%d tile=%d rect=[%d,%d]-[%d,%d] "
 				"foff=%zu fsz=%zu size=%zu held=%zu used=%d cap=%zu reason=failed to reserve compressed tile entry\n",
@@ -361,8 +367,8 @@ private:
 	mutable std::mutex pixbf_alloc_mtx_;
 	void InitializeBufferPools ( Ppyr &pyramid );
 // Assembles a decoded (Ready) tile whose compressed slot was evicted into a new
-// slot, its status unchanged. False when no slot can be had or assembly fails.
-	bool RecacheEncodedTile ( Ppyr &pyramid, int level_no, int tile_no );
+// slot, its status unchanged. Return the assembled bytes if no slot fits.
+	bool RecacheEncodedTile ( Ppyr &pyramid, int level_no, int tile_no, std::vector<uint8_t> &bypass );
 // `bytes` is the entry size for a variable-size (compressed) pool; fixed pools
 // ignore it.
 	int AcquireBufferSlot ( Ppyr &pyramid, int level_no, int tile_no, bool decoded,
@@ -395,8 +401,6 @@ class NdpiLoader : public WsiLoader {
 public:
 	const char *VendorName () const override { return "hamamatsu"; }
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -411,8 +415,6 @@ class SvsLoader : public WsiLoader {
 public:
 	const char *VendorName () const override { return "aperio"; }
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -427,8 +429,6 @@ class WsiTifLoader : public WsiLoader {
 public:
 	const char *VendorName () const override { return "generic-tiff"; }
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -454,8 +454,6 @@ public:
 	~DcmLoader () override;
 
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -518,8 +516,6 @@ public:
 	~GalleryLoader () override;
 
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -538,8 +534,6 @@ class ZypLoader : public WsiLoader {
 public:
 	const char *VendorName () const override { return "zyp"; }
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;
@@ -554,8 +548,6 @@ public:
 	~CziLoader () override;
 
 	void Close ( Ppyr &pyramid ) override;
-	bool LoadTile ( Ppyr &pyramid, int level_no, int tile_no,
-		unsigned worker_idx = 0 ) override;
 
 protected:
 	bool Open ( Ppyr &pyramid ) override;

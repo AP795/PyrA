@@ -38,13 +38,6 @@ bool set_error_local ( std::string *error, const std::string &message )
 }
 
 
-std::string utf8_local ( const std::filesystem::path &path )
-{
-	const auto u8 = path.u8string();
-	return std::string( reinterpret_cast<const char *>( u8.data() ), u8.size() );
-}
-
-
 bool is_tiff_path_local ( const std::filesystem::path &path )
 {
 	auto ext = path.extension().wstring();
@@ -338,7 +331,7 @@ std::string metaseries_slide_name ( const MetaSeriesPlane &plane,
 {
 	if (!plane.plate.empty() && !plane.well.empty())
 		return plane.plate + "_" + plane.well;
-	auto stem = utf8_local( path.stem() );
+	auto stem = pyr::path_to_utf8( path.stem() );
 //
 // "{plate}_{well}_s{site}{guid}": everything before the last "_s" followed by a
 // digit.
@@ -395,7 +388,7 @@ bool scan_metaseries_file_set ( const std::filesystem::path &directory,
 		}
 	}
 	if (members.empty())
-		return set_error_local( error, "no MetaSeries members in " + utf8_local( directory ) );
+		return set_error_local( error, "no MetaSeries members in " + pyr::path_to_utf8( directory ) );
 	out->members_present = true;
 
 	const auto resolved_name = slide_name.empty() ? members.front().slide
@@ -409,7 +402,7 @@ bool scan_metaseries_file_set ( const std::filesystem::path &directory,
 		if (member.slide != members.front().slide)
 			continue;
 		const auto &plane = member.plane;
-		const auto file = utf8_local( member.path.filename() );
+		const auto file = pyr::path_to_utf8( member.path.filename() );
 		if (std::abs( plane.mpp_x - plane.mpp_y ) >
 			kMetaSeriesMppRelativeTolerance * plane.mpp_x)
 		{
@@ -460,7 +453,7 @@ bool scan_metaseries_file_set ( const std::filesystem::path &directory,
 		{
 			return set_error_local( error, std::format(
 				"site {} repeats channel '{}': '{}' and '{}'", plane.site, plane.channel,
-				utf8_local( previous->second.filename() ), file ) );
+				pyr::path_to_utf8( previous->second.filename() ), file ) );
 		}
 		field.planes[plane.channel] = member.path;
 		if (std::find( channels.begin(), channels.end(), plane.channel ) == channels.end())

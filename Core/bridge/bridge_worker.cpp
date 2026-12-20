@@ -25,12 +25,6 @@ bool worker_fail ( std::string *error, std::string message )
 }
 
 
-std::string path_utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return std::string( text.begin(), text.end() );
-}
-
 } // namespace
 
 
@@ -69,7 +63,7 @@ bool BridgeWorker::start ( const BridgeWorkerSpec &spec, std::string *error )
 	process.executable = spec.python;
 //
 // -u: unbuffered streams, so a traceback reaches stderr before a crash.
-	process.arguments = { "-u", path_utf8( spec.worker_script ), spec.mode, path_utf8( spec.script ) };
+	process.arguments = { "-u", pyr::path_to_utf8( spec.worker_script ), spec.mode, pyr::path_to_utf8( spec.script ) };
 	process.environment = { { "PYTHONIOENCODING", "utf-8" } };
 	if (spec.single_threaded)
 		for (const auto *name : { "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",

@@ -35,13 +35,6 @@ bool spawn_fail ( std::string *error, std::string message )
 }
 
 
-[[maybe_unused]] std::string path_utf8 ( const std::filesystem::path &path )
-{
-	const auto text = path.u8string();
-	return std::string( text.begin(), text.end() );
-}
-
-
 // Environment variable names compare case-insensitively on Windows only.
 bool same_name ( std::string_view a, std::string_view b )
 {
@@ -300,7 +293,7 @@ bool Subprocess::start ( const SubprocessSpec &spec, std::string *error )
 	if (!created) {
 		impl_->close_handles();
 		return spawn_fail( error, std::format( "cannot start '{}' (Windows error {})",
-			path_utf8( spec.executable ), last_error ) );
+			pyr::path_to_utf8( spec.executable ), last_error ) );
 	}
 	impl_->process = info.hProcess;
 	impl_->job = CreateJobObjectW( nullptr, nullptr );

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "wsi.h"
+#include "wsi_tile_pipeline.h"
 
 #include <algorithm>
 #include <limits>
@@ -194,7 +195,7 @@ bool EvictBufferSlot ( Ppyr &pyramid, bool decoded, int reuse_level )
 }
 
 
-// Variable-size kinds: free the oldest unpinned entries until at least
+// Free the oldest unpinned entries until at least
 // `bytes_wanted`, and at least 1/kEvictBatchDivisor of what the kind holds, is
 // released. False when nothing could be freed. One scan collects candidates;
 // each is re-checked under its pool's locks before release, since another
@@ -216,9 +217,20 @@ bool EvictOldestBatch ( Ppyr &pyramid, bool decoded, size_t bytes_wanted )
 		}
 	}
 	const auto target = (std::max)( bytes_wanted, kind.allocated_bytes() / kEvictBatchDivisor );
-	std::sort( candidates.begin(), candidates.end(), [] ( const auto &a, const auto &b ) {
+	const auto oldest = [] ( const auto &a, const auto &b ) {
 		return a.last_use < b.last_use;
-	} );
+	};
+	if (decoded && pyramid.cache_topology == CacheTopology::PerPyramid &&
+		!kind.pools.front().variable()) {
+// Equal slots need only a partition. Leave the other candidates alone.
+		const auto slots = (std::max)( size_t{ 1 }, target / bytes_wanted );
+		if (slots < candidates.size()) {
+			std::nth_element( candidates.begin(), candidates.begin() + slots, candidates.end(), oldest );
+			candidates.resize( slots );
+		}
+	}
+	else
+		std::sort( candidates.begin(), candidates.end(), oldest );
 	auto freed = size_t{ 0 };
 	for (const auto &candidate : candidates) {
 		if (freed >= target)
@@ -300,6 +312,32 @@ size_t GrowthBudget ( const Ppyr &pyramid, int level_no, bool decoded, size_t wa
 } // namespace
 
 
+size_t RenderBatchLimit ( const Ppyr &pyramid, int level_no, size_t count )
+{
+	const auto &level = pyramid.levels[level_no];
+	if (count <= 1 || level.synthetic)
+		return count;
+
+// The compressed entry can include assembly headers. The decoded entry uses
+// the same alignment as the allocator, including variable-size arenas.
+	const auto compressed = level.tile_buffer_bytes;
+	const auto decoded = pyramid.use_pixbf ? decoded_slot_bytes( level ) : size_t{ 0 };
+	auto limit = [&]( size_t cap, size_t bytes ) {
+		if (cap && bytes)
+			count = (std::min)( count, cap / bytes );
+	};
+	limit( pyramid.tbf_cap_bytes, compressed );
+	limit( pyramid.pxb_cap_bytes, decoded );
+	if (pyramid.cache_topology == CacheTopology::PerLevel) {
+		if (compressed > std::numeric_limits<size_t>::max() - decoded)
+			return 1;
+		limit( pyramid.ram_cap_bytes, compressed + decoded );
+		limit( plane_ram_cap( pyramid, level.plane_no ), compressed + decoded );
+	}
+	return (std::max)( size_t{ 1 }, count );
+}
+
+
 std::string_view cache_topology_id ( CacheTopology topology )
 {
 	return topology == CacheTopology::PerLevel ? "level" : "arena";
@@ -354,6 +392,13 @@ bool WsiLoader::EvictPixBf ( Ppyr &pyramid, int reuse_level )
 	if (pyramid.cache_topology == CacheTopology::PerLevel &&
 		TrimUnusedPoolStorage( pyramid, true ))
 		return true;
+// Only batch large, uniform arenas. Per-level pools need the cross-level
+// trim logic and smaller arenas benefit from retaining every remaining hit.
+	if (pyramid.cache_topology == CacheTopology::PerPyramid && !pyramid.pxb.pools.empty()) {
+		const auto &pool = pyramid.pxb.pools.front();
+		if (!pool.variable() && pool.num_slots >= int( kEvictBatchDivisor * kEvictBatchDivisor ))
+			return EvictOldestBatch( pyramid, true, pool.slot_bytes() );
+	}
 	return EvictBufferSlot( pyramid, true, reuse_level );
 }
 

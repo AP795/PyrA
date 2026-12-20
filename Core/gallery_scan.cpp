@@ -91,13 +91,6 @@ bool set_error_local ( std::string *error, const std::string &message )
 }
 
 
-std::string utf8_local ( const std::filesystem::path &path )
-{
-	const auto u8 = path.u8string();
-	return std::string( reinterpret_cast<const char *>( u8.data() ), u8.size() );
-}
-
-
 // `path` as a manifest names it: relative to the manifest's directory, '/' separated.
 std::string relative_utf8_local ( const std::filesystem::path &path,
 	const std::filesystem::path &directory )
@@ -121,6 +114,7 @@ bool natural_less_local ( const std::string &a, const std::string &b )
 	auto i = std::size_t{ 0 };
 	auto j = std::size_t{ 0 };
 	auto is_digit = [] ( char c ) { return c >= '0' && c <= '9'; };
+	auto fold = [] ( char c ) { return c >= 'A' && c <= 'Z' ? char( c - 'A' + 'a' ) : c; };
 	while (i < a.size() && j < b.size()) {
 		if (is_digit( a[i] ) && is_digit( b[j] )) {
 			auto ei = i;
@@ -144,8 +138,8 @@ bool natural_less_local ( const std::string &a, const std::string &b )
 			j = ej;
 			continue;
 		}
-		const auto ca = lower_ascii_copy( std::string( 1, a[i] ) )[0];
-		const auto cb = lower_ascii_copy( std::string( 1, b[j] ) )[0];
+		const auto ca = fold( a[i] );
+		const auto cb = fold( b[j] );
 		if (ca != cb)
 			return ca < cb;
 		++i;
@@ -267,7 +261,7 @@ int observed_max_local ( const std::vector<std::filesystem::path> &paths, int en
 	} );
 	if (const auto index = failed.load(); index >= 0) {
 		set_error_local( error, "cannot read the samples of '" +
-			utf8_local( paths[index].filename() ) + "'" );
+			pyr::path_to_utf8( paths[index].filename() ) + "'" );
 		return -1;
 	}
 	return max_value.load();
@@ -398,7 +392,7 @@ std::string field_name_local ( const IpxField &field, const IpxLayout &layout )
 		if (plane == field.planes.end())
 			continue;
 		const auto triplet = parse_ipx_triplet_name( plane->second.filename().string() );
-		name = triplet.valid ? triplet.prefix : utf8_local( plane->second.stem() );
+		name = triplet.valid ? triplet.prefix : pyr::path_to_utf8( plane->second.stem() );
 		break;
 	}
 	const auto slide = lower_ascii_copy( layout.slide_name );
@@ -575,11 +569,11 @@ bool gallery_from_ipx_layout ( const IpxLayout &layout,
 			auto info = TiffImageInfo{};
 			auto reason = std::string{};
 			if (!tiff_image_info( path, &info, &reason ))
-				return set_error_local( error, "'" + utf8_local( path.filename() ) + "': " + reason );
+				return set_error_local( error, "'" + pyr::path_to_utf8( path.filename() ) + "': " + reason );
 			if (info.pixel_type != LevelPixelType::Gray16 ||
 				!are_wh_eq( info.size, Dim2D{ field.width, field.height } ))
 			{
-				return set_error_local( error, "'" + utf8_local( path.filename() ) +
+				return set_error_local( error, "'" + pyr::path_to_utf8( path.filename() ) +
 					"' is not the 16-bit grey raster its metadata describes" );
 			}
 			auto member = GalleryMember{};
@@ -658,7 +652,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 	report = {};
 	auto ec = std::error_code{};
 	if (!std::filesystem::is_directory( directory, ec ))
-		return set_error_local( error, "'" + utf8_local( directory ) + "' is not a directory" );
+		return set_error_local( error, "'" + pyr::path_to_utf8( directory ) + "' is not a directory" );
 
 //
 // An IPX set is one slide's fields, not a list of images, and a set the scan
@@ -696,7 +690,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 
 	const auto manifest_path = gallery_manifest_path( directory );
 	report.manifest_path = manifest_path;
-	const auto own_prefix = utf8_local( manifest_path.stem() ) + kZoneAssocDelimiter;
+	const auto own_prefix = pyr::path_to_utf8( manifest_path.stem() ) + kZoneAssocDelimiter;
 
 	auto tiffs = std::vector<std::filesystem::path>{};
 	for (const auto &entry : std::filesystem::directory_iterator( directory, ec )) {
@@ -705,11 +699,11 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 //
 // What this gallery itself writes beside its manifest - zone and overview
 // sidecars, "{stem}~..." - is never a member.
-		if (!utf8_local( entry.path().filename() ).starts_with( own_prefix ))
+		if (!pyr::path_to_utf8( entry.path().filename() ).starts_with( own_prefix ))
 			tiffs.push_back( entry.path() );
 	}
 	if (ec)
-		return set_error_local( error, "cannot list '" + utf8_local( directory ) + "'" );
+		return set_error_local( error, "cannot list '" + pyr::path_to_utf8( directory ) + "'" );
 
 //
 // Every file is expected to need its samples read until the headers say otherwise.
@@ -719,7 +713,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 	for (const auto &path : tiffs) {
 		if (progress)
 			progress( (std::size_t)report.candidates, 2 * files );
-		const auto name = utf8_local( path.filename() );
+		const auto name = pyr::path_to_utf8( path.filename() );
 		++report.candidates;
 		auto candidate = Candidate{ path, name, {}, {} };
 		auto reason = std::string{};
@@ -780,7 +774,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 		++by_type[candidate.info.pixel_type];
 	if (by_type.empty()) {
 		return set_error_local( error, "no readable single-page TIFF in '" +
-			utf8_local( directory ) + "'" );
+			pyr::path_to_utf8( directory ) + "'" );
 	}
 	const auto type = std::max_element( by_type.begin(), by_type.end(),
 		[] ( const auto &a, const auto &b ) { return a.second < b.second; } )->first;
@@ -824,7 +818,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 		manifest.mpp_source = stated->source;
 		if (stating < (int)candidates.size())
 			pyr::plog( "gallery: '%s' - %d of %zu member(s) state %.6g um/px (%s); "
-				"the rest are taken to match\n", utf8_local( directory ).c_str(),
+				"the rest are taken to match\n", pyr::path_to_utf8( directory ).c_str(),
 				stating, candidates.size(), manifest.mpp, stated->source.c_str() );
 	}
 	else if (options.mpp > 0.0) {
@@ -877,7 +871,7 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 		member.thumbnail = choose_thumbnail_local( candidate.path, directory, candidate.info,
 			type, grid.footprint_mpp / manifest.mpp );
 		member.zone = unique_zone_name_local(
-			zone_name_from_stem_local( utf8_local( candidate.path.stem() ) ), &used_slugs );
+			zone_name_from_stem_local( pyr::path_to_utf8( candidate.path.stem() ) ), &used_slugs );
 		manifest.members.push_back( std::move( member ) );
 		report.uncompressed += candidate.info.rewritable ? 1 : 0;
 	}
@@ -885,13 +879,13 @@ bool scan_gallery_directory ( const std::filesystem::path &directory,
 	auto thumbnail_why = std::string{};
 	if (const auto scale = gallery_thumbnail_scale( manifest, &thumbnail_why ))
 		pyr::plog( "gallery: '%s' - every member has a stored thumbnail at 1/%.3f; the "
-			"overview is built from them\n", utf8_local( directory ).c_str(), *scale );
+			"overview is built from them\n", pyr::path_to_utf8( directory ).c_str(), *scale );
 	else
 		pyr::plog( "gallery: '%s' - overview derived from the members: %s\n",
-			utf8_local( directory ).c_str(), thumbnail_why.c_str() );
+			pyr::path_to_utf8( directory ).c_str(), thumbnail_why.c_str() );
 	report.mpp_source = manifest.mpp_source;
 	pyr::plog( "gallery: '%s' - %d member(s) of %d candidate(s), %s, %.6g um/px (%s), "
-		"grid %dx%d, cell %dx%d, gutter %d px\n", utf8_local( directory ).c_str(),
+		"grid %dx%d, cell %dx%d, gutter %d px\n", pyr::path_to_utf8( directory ).c_str(),
 		count, report.candidates, pixel_type_name( type ), manifest.mpp,
 		manifest.mpp_source.c_str(), grid.columns, grid.rows, grid.cell.w, grid.cell.h,
 		grid.gutter );
