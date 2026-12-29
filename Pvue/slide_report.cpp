@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "slide_report.h"
+#include "pvue/slide_report.h"
 
 #include <algorithm>
 #include <array>

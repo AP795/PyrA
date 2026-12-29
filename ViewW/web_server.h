@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "pvue_http.h"
+#include "pvue/pvue_http.h"
 
 #include <filesystem>
 #include <functional>
@@ -15,7 +15,7 @@
 
 namespace pyra::web {
 
-// Shared with Pvue's browser client (Pvue/pvue_http.h).
+// Shared with Pvue's browser client (pvue/pvue_http.h).
 using pvue::kClientCacheMiB;
 using pvue::kClientCacheMaxMiB;
 using pvue::kServerDecodedCacheMiB;
@@ -26,7 +26,7 @@ using pvue::kKeepAliveSeconds;
 using pvue::kMaxRenderEdge;
 using pvue::kOverviewEdge;
 using pvue::kStaleGenerationStatus;
-// What every Pvue viewer shows alike (Pvue/pvue_view.h), sent to the page with /api/state.
+// What every Pvue viewer shows alike (pvue/pvue_view.h), sent to the page with /api/state.
 using pvue::kCacheMaxMiB;
 using pvue::kColourChannel;
 using pvue::kRenderDelayMs;

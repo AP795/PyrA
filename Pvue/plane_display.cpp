@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "plane_display.h"
+#include "pvue/plane_display.h"
 
 #include <cstring>
 #include <limits>

@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "display_rgba.h"
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
-#include "pyr.h"
+#include "pyr/pyr.h"
 
 #include <array>
 #include <chrono>

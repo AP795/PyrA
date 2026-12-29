@@ -4,7 +4,7 @@
 
 #include "test_fixture.h"
 
-#include "ptf_write.h"
+#include "pyr/ptf_write.h"
 
 #include <QDir>
 

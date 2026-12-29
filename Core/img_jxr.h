@@ -9,7 +9,7 @@
 // kTiffCompressionJpegXr) and the payload of CZI sub-blocks (img_czi.cpp).
 // Detection is always available; coding needs USE_JXR.
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 
 #include <cstddef>
 #include <cstdint>

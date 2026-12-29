@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "ptf_write.h"
+#include "pyr/ptf_write.h"
 
 #include "img_jxr.h"
-#include "pyr_rt.h"
-#include "tiff_inc.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/tiff_inc.h"
 
 #include <algorithm>
 #include <climits>

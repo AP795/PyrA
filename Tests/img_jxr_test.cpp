@@ -5,11 +5,11 @@
 // JPEG XR as an image and PTF tile codec (img_jxr.*). Hosted by
 // pyra_standalone_test.
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 #include "img_jxr.h"
-#include "ptf_write.h"
-#include "tiff_inc.h"
-#include "wsi.h"
+#include "pyr/ptf_write.h"
+#include "pyr/tiff_inc.h"
+#include "pyr/wsi.h"
 
 #include <algorithm>
 #include <chrono>

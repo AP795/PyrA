@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "ptf_subset.h"
-#include "tiff_inc.h"
+#include "pyr/ptf_subset.h"
+#include "pyr/tiff_inc.h"
 
 #include <algorithm>
 #include <chrono>

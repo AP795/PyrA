@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "view_nav.h"
+#include "pvue/view_nav.h"
 
 #include <QImage>
 #include <QPointF>

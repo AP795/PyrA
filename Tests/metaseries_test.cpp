@@ -6,9 +6,9 @@
 // refusals, and the gallery handoff. Fixtures are small synthetic TIFFs whose
 // ImageDescription copies the shape of a real MetaXpress 6.7 file.
 
-#include "gallery_scan.h"
-#include "metaseries.h"
-#include "tiff_inc.h"
+#include "pyr/gallery_scan.h"
+#include "pyr/metaseries.h"
+#include "pyr/tiff_inc.h"
 
 #include <chrono>
 #include <cmath>

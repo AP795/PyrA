@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "remote_pyramid.h"
+#include "pyr/remote_pyramid.h"
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <array>

@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "dcm_color.h"
-#include "dcm_identity.h"
+#include "pyr/dcm_color.h"
+#include "pyr/dcm_identity.h"
 
 #include <algorithm>
 #include <array>

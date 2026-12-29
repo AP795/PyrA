@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "tiff_inc.h"
+#include "pyr/tiff_inc.h"
 
 #include <pyra/pyra.h>
 

@@ -4,8 +4,8 @@
 
 #include "pyra_subprocess.h"
 
-#include "pyr_rt.h"
-#include "pyr_win.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/pyr_win.h"
 
 #if !defined(_WIN32)
 #include <fcntl.h>

@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "pvue_view.h"
+#include "pvue/pvue_view.h"
 
 #include <pyra/pyra.h>
 

@@ -5,10 +5,10 @@
 #pragma once
 
 #include "viewer_recording.h"
-#include "pvue_view.h"
-#include "recording.h"
-#include "view_compose.h"
-#include "view_frame.h"
+#include "pvue/pvue_view.h"
+#include "pvue/recording.h"
+#include "pvue/view_compose.h"
+#include "pvue/view_frame.h"
 
 #include <QImage>
 #include <QRectF>

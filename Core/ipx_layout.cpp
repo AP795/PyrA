@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "ipx_layout.h"
+#include "pyr/ipx_layout.h"
 
-#include "ipx_imd.h"
-#include "ipx_names.h"
-#include "pyr_rt.h"
+#include "pyr/ipx_imd.h"
+#include "pyr/ipx_names.h"
+#include "pyr/pyr_rt.h"
 #include "pyr_text.h"
 
 #include <algorithm>

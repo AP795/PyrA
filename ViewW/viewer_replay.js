@@ -9,7 +9,7 @@
 // dispatch to its complete frame. The page moves to each recorded view as it is
 // sent, so its frame shows where it was recorded, and returns to the view the
 // replay started from. The server applies Pvue's rules
-// (Pvue/recording.h, ViewD's too): whether the recording fits the open slide
+// (pvue/recording.h, ViewD's too): whether the recording fits the open slide
 // (/api/recording/check) and the report's text (/api/recording/report). The
 // recording is Pvue's recording text, kept in this browser.
 'use strict';

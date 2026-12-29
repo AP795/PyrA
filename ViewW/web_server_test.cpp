@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "web_server.h"
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
 #if PYRA_WEB_WITH_BRIDGE
 #include "chunk_process.h"
-#include "dcm_series.h"
-#include "dcm_write.h"
+#include "pyr/dcm_series.h"
+#include "pyr/dcm_write.h"
 #include "pyra_subprocess.h"
 #endif
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "recording.h"
+#include "pvue/recording.h"
 
 #include <algorithm>
 #include <charconv>

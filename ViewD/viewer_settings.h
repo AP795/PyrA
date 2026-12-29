@@ -5,7 +5,7 @@
 #pragma once
 
 #include "render_evaluator.h"
-#include "view_nav.h"
+#include "pvue/view_nav.h"
 #include "viewer_recording.h"
 
 #include <QString>

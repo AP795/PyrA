@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "view_frame.h"
+#include "pvue/view_frame.h"
 
 #include <algorithm>
 #include <cmath>

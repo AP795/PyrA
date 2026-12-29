@@ -2,17 +2,17 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
-#include "gallery.h"
+#include "pyr/gallery.h"
 #include "img_jxr.h"
-#include "img_tiff.h"
-#include "ptf_tags.h"
-#include "tiff_inc.h"
-#include "wsi_formats.h"
-#include "wsi_tif_aux.h"
+#include "pyr/img_tiff.h"
+#include "pyr/ptf_tags.h"
+#include "pyr/tiff_inc.h"
+#include "pyr/wsi_formats.h"
+#include "pyr/wsi_tif_aux.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <cmath>

@@ -5,12 +5,12 @@
 #include "pyra/pyra.h"
 
 #include "pyra_api_internal.h"
-#include "gallery_scan.h"
+#include "pyr/gallery_scan.h"
 #include "pyra_openslide.h"
-#include "remote_pyramid.h"
+#include "pyr/remote_pyramid.h"
 #include "render_coverage.h"
 #include "synthetic.h"
-#include "wsi.h"
+#include "pyr/wsi.h"
 
 #include <algorithm>
 #include <cctype>

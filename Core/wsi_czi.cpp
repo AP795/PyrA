@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "build_config.h"
+#include "pyr/build_config.h"
 
 #if USE_CZI
 
@@ -25,11 +25,11 @@
 // One plane only: channel 0, z 0, t 0. Multi-channel compositing is a display
 // question, not a loader one.
 
-#include "img_codec.h"
-#include "wsi.h"
+#include "pyr/img_codec.h"
+#include "pyr/wsi.h"
 
-#include "pyr_rt.h"
-#include "pyr_win.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/pyr_win.h"
 
 //
 // libCZI's public headers put std::string / std::map / std::function members in

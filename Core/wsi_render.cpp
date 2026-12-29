@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 #include "render_coverage.h"
-#include "wsi.h"
+#include "pyr/wsi.h"
 #include "wsi_tile_pipeline.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <atomic>

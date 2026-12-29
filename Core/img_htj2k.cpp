@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "img_htj2k.h"
+#include "pyr/img_htj2k.h"
 #include "img_htj2k_quantization.h"
 
 #if USE_OPENJPH

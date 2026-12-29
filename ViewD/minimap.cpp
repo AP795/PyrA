@@ -4,7 +4,7 @@
 
 #include "minimap.h"
 
-#include "view_nav.h"
+#include "pvue/view_nav.h"
 
 #include <QEvent>
 #include <QMouseEvent>

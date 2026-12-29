@@ -5,9 +5,9 @@
 // The analysis-plane display (plane_display.h): its rules against
 // tests/vectors/plane_display.txt, and whole frames against the rules.
 
-#include "plane_display.h"
+#include "pvue/plane_display.h"
 #include "vectors.h"
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
 #include <array>
 #include <cmath>

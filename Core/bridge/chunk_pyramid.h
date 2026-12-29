@@ -12,7 +12,7 @@
 // with no decode of anything already encoded; the levels above them span several
 // chunks and are rendered afterwards from the coarsest in-chunk level.
 
-#include "geom.h"
+#include "pyr/geom.h"
 
 #include <algorithm>
 #include <bit>

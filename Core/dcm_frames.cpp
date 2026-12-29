@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "dcm_frames.h"
+#include "pyr/dcm_frames.h"
 
 #if USE_DCMTK
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <dcmtk/dcmdata/dcistrmf.h>
 

@@ -4,7 +4,7 @@
 
 #include "cache_usage_widget.h"
 
-#include "cache_text.h"
+#include "pvue/cache_text.h"
 
 #include <QLabel>
 #include <QVBoxLayout>

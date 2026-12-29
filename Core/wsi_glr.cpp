@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
-#include "gallery.h"
-#include "dcm_frames.h"
-#include "img_codec.h"
-#include "img_tiff.h"
-#include "pyr_rt.h"
+#include "pyr/gallery.h"
+#include "pyr/dcm_frames.h"
+#include "pyr/img_codec.h"
+#include "pyr/img_tiff.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <cmath>

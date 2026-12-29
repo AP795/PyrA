@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
-#include "tiff_inc.h"
-#include "wsi_tif_aux.h"
+#include "pyr/tiff_inc.h"
+#include "pyr/wsi_tif_aux.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <cmath>

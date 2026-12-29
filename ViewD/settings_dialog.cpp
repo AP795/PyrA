@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "settings_dialog.h"
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
 #include <QCheckBox>
 #include <QDialogButtonBox>

@@ -13,7 +13,7 @@
 // plane's advertised maximum sample value and truncated, as Core's
 // narrow_to_8bit does.
 
-#include "plane_display.h"
+#include "pvue/plane_display.h"
 
 #include <pyra/pyra.h>
 

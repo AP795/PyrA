@@ -5,10 +5,10 @@
 #include "chunk_internal.h"
 #include "chunk_pyramid.h"
 
-#include "dcm_identity.h"
-#include "dcm_series.h"
-#include "pyr_rt.h"
-#include "wsi.h"
+#include "pyr/dcm_identity.h"
+#include "pyr/dcm_series.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/wsi.h"
 
 #include <algorithm>
 #include <cctype>

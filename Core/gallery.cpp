@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "gallery.h"
+#include "pyr/gallery.h"
 
-#include "ptf_tags.h"
-#include "staging.h"
-#include "wsi_formats.h"
+#include "pyr/ptf_tags.h"
+#include "pyr/staging.h"
+#include "pyr/wsi_formats.h"
 
 #include <algorithm>
 #include <charconv>

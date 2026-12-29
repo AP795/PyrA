@@ -4,8 +4,8 @@
 
 // The plane list both viewers show (view_entries).
 
-#include "pvue_view.h"
-#include "view_entries.h"
+#include "pvue/pvue_view.h"
+#include "pvue/view_entries.h"
 
 #include <cmath>
 #include <format>

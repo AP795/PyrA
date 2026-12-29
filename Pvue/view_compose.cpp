@@ -6,7 +6,7 @@
 #include "display_icc.h"
 #endif
 #include "display_rgba.h"
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
 #include <array>
 

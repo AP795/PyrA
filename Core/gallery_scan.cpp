@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "gallery_scan.h"
+#include "pyr/gallery_scan.h"
 
-#include "img_tiff.h"
-#include "ipx_imd.h"
-#include "ipx_names.h"
-#include "metaseries.h"
-#include "pyr_rt.h"
+#include "pyr/img_tiff.h"
+#include "pyr/ipx_imd.h"
+#include "pyr/ipx_names.h"
+#include "pyr/metaseries.h"
+#include "pyr/pyr_rt.h"
 #include "pyr_text.h"
 
 #include <algorithm>

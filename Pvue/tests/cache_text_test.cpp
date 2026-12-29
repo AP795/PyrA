@@ -5,7 +5,7 @@
 // The cache panel's text against tests/vectors/cache_text.txt, the cases
 // web/pvue_view_test.cjs checks on the JS twin.
 
-#include "cache_text.h"
+#include "pvue/cache_text.h"
 #include "vectors.h"
 
 #include <format>

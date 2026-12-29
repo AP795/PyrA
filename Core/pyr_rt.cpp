@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
-#include "pyr_win.h"
-#include "staging.h"
+#include "pyr/pyr_win.h"
+#include "pyr/staging.h"
 
 #ifdef __linux__
 #include <fcntl.h>

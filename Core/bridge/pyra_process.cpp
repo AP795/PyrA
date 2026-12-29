@@ -6,9 +6,9 @@
 // removal of channels it added. See docs/python-bridge.md.
 
 #include "chunk_process.h"
-#include "dcm_series.h"
-#include "pyr_rt.h"
-#include "pyr_win.h"
+#include "pyr/dcm_series.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/pyr_win.h"
 
 #if !defined(_WIN32)
 #include <unistd.h>

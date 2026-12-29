@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "build_config.h"
+#include "pyr/build_config.h"
 
 #if USE_DCMTK
 
@@ -23,15 +23,15 @@
 // linked. A new tile encoding is therefore added in img_codec.cpp; only the
 // transfer-syntax gate below has to learn its UID.
 
-#include "pyr_win.h"		// winsock2 + windows in the order DCMTK needs
-#include "dcm_frames.h"
-#include "dcm_series.h"
-#include "dcm_write.h"
-#include "img_codec.h"
-#include "wsi.h"
-#include "wsi_formats.h"
+#include "pyr/pyr_win.h"		// winsock2 + windows in the order DCMTK needs
+#include "pyr/dcm_frames.h"
+#include "pyr/dcm_series.h"
+#include "pyr/dcm_write.h"
+#include "pyr/img_codec.h"
+#include "pyr/wsi.h"
+#include "pyr/wsi_formats.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include "dcmtk/config/osconfig.h"
 #include "dcmtk/dcmdata/dctk.h"

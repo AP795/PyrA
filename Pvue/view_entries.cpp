@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "view_entries.h"
+#include "pvue/view_entries.h"
 
-#include "pvue_view.h"
+#include "pvue/pvue_view.h"
 
 #include <cmath>
 #include <format>

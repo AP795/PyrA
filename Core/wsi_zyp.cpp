@@ -25,10 +25,10 @@
 // is exactly level 0 reduced by 2^k. The scanned rectangle (ROI) is stated in
 // Preview pixels, each 512 level-0 pixels wide.
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
-#include "img_codec.h"
-#include "pyr_rt.h"
+#include "pyr/img_codec.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <array>

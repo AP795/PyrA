@@ -4,8 +4,8 @@
 
 #include "render_evaluator.h"
 
-#include "view_entries.h"
-#include "view_frame.h"
+#include "pvue/view_entries.h"
+#include "pvue/view_frame.h"
 
 #include <QDateTime>
 #include <QFileInfo>

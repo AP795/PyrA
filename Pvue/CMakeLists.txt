@@ -9,13 +9,17 @@
 # through the public C API only; Core's internal headers supply the composition
 # rule (compose_rgb_from_channels), header-only.
 
-add_library(pyra_pvue STATIC view_compose.cpp view_recipe.cpp view_compose.h view_frame.cpp view_frame.h cache_text.cpp cache_text.h
-	view_entries.cpp view_entries.h view_nav.cpp view_nav.h recording.cpp recording.h slide_report.cpp slide_report.h
-	settings.cpp settings.h plane_display.cpp plane_display.h
-	display_rgba.h pvue_http.h pvue_view.h synthetic_codecs.h)
+# Headers for the viewers, spelled "pvue/<name>".
+set(PVUE_PUBLIC_HEADERS
+	cache_text.h plane_display.h pvue_cache.h pvue_http.h pvue_view.h recording.h settings.h
+	slide_report.h synthetic_codecs.h view_compose.h view_entries.h view_frame.h view_nav.h)
+list(TRANSFORM PVUE_PUBLIC_HEADERS PREPEND "${PYRA_INCLUDE_DIR}/pvue/")
+add_library(pyra_pvue STATIC ${PVUE_PUBLIC_HEADERS}
+	view_compose.cpp view_recipe.cpp view_frame.cpp cache_text.cpp view_entries.cpp view_nav.cpp
+	recording.cpp slide_report.cpp settings.cpp plane_display.cpp display_rgba.h)
 target_compile_features(pyra_pvue PUBLIC cxx_std_20)
 target_link_libraries(pyra_pvue PUBLIC Pyra::pyra)
-target_include_directories(pyra_pvue PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+target_include_directories(pyra_pvue PUBLIC "${PYRA_INCLUDE_DIR}"
 	PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(pyra_pvue PRIVATE $<TARGET_PROPERTY:pyra_core,INTERFACE_COMPILE_DEFINITIONS>)
 if(PYRA_PVUE_WITH_ICC)
@@ -43,6 +47,7 @@ elseif(BUILD_TESTING)
 		tests/cache_text_test.cpp tests/view_entries_test.cpp tests/view_nav_test.cpp
 		tests/recording_test.cpp tests/settings_test.cpp tests/plane_display_test.cpp tests/vectors.h)
 	target_link_libraries(pyra_pvue_test PRIVATE pyra_pvue)
+	target_include_directories(pyra_pvue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 	if(PYRA_PVUE_WITH_ICC)
 		target_sources(pyra_pvue_test PRIVATE tests/display_icc_test.cpp)
 		target_include_directories(pyra_pvue_test SYSTEM PRIVATE "${pvue_skcms}")

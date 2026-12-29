@@ -6,7 +6,7 @@
 // web/pvue_view_test.cjs checks on the JS twin.
 
 #include "vectors.h"
-#include "view_frame.h"
+#include "pvue/view_frame.h"
 
 #include <optional>
 #include <stdexcept>

@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "wsi_tif_aux.h"
+#include "pyr/wsi_tif_aux.h"
 
-#include "img_codec.h"
-#include "wsi.h"
+#include "pyr/img_codec.h"
+#include "pyr/wsi.h"
 
 #include <algorithm>
 #include <climits>

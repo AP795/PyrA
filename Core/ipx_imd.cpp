@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "ipx_imd.h"
+#include "pyr/ipx_imd.h"
 
-#include "ipx_names.h"
+#include "pyr/ipx_names.h"
 
 #include <array>
 #include <chrono>

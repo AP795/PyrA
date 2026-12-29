@@ -4,8 +4,8 @@
 
 #include "web_recording.h"
 
-#include "recording.h"
-#include "view_entries.h"
+#include "pvue/recording.h"
+#include "pvue/view_entries.h"
 #include "web_server.h"
 
 #include <httplib.h>

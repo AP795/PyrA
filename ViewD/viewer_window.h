@@ -6,7 +6,7 @@
 
 #include "render_evaluator.h"
 
-#include "slide_report.h"
+#include "pvue/slide_report.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>

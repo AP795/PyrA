@@ -6,7 +6,7 @@
 #include "test_fixture.h"
 
 #ifdef _WIN32
-#include "../Core/pyr_win.h"
+#include "pyr/pyr_win.h"
 #endif
 
 #include <QCoreApplication>

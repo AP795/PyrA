@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "pyr.h"
+#include "pyr/pyr.h"
 
 #include <algorithm>
 #include <numeric>

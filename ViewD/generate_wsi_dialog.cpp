@@ -4,7 +4,7 @@
 
 #include "generate_wsi_dialog.h"
 
-#include "synthetic_codecs.h"
+#include "pvue/synthetic_codecs.h"
 
 #include <QCheckBox>
 #include <QComboBox>

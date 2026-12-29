@@ -2,15 +2,15 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "dcm_series.h"
+#include "pyr/dcm_series.h"
 
-#include "build_config.h"
-#include "dcm_write.h"
-#include "pyr_rt.h"
-#include "staging.h"
+#include "pyr/build_config.h"
+#include "pyr/dcm_write.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/staging.h"
 
 #if USE_DCMTK
-#include "pyr_win.h"
+#include "pyr/pyr_win.h"
 #include <dcmtk/dcmdata/dctk.h>
 #include <dcmtk/dcmdata/dcuid.h>
 #endif

@@ -9,7 +9,7 @@
 // DICOM instances built from their output).
 
 #include "chunk_process.h"
-#include "dcm_write.h"
+#include "pyr/dcm_write.h"
 
 #include <algorithm>
 #include <cmath>

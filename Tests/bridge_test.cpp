@@ -9,11 +9,11 @@
 
 #include "bridge_worker.h"
 #include "chunk_process.h"
-#include "dcm_series.h"
-#include "dcm_write.h"
+#include "pyr/dcm_series.h"
+#include "pyr/dcm_write.h"
 #include "pyra_subprocess.h"
-#include "wsi.h"
-#include "wsi_session.h"
+#include "pyr/wsi.h"
+#include "pyr/wsi_session.h"
 
 #include <algorithm>
 #include <chrono>

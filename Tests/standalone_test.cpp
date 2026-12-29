@@ -2,15 +2,15 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "dcm_color.h"
-#include "dcm_series.h"
-#include "dcm_write.h"
-#include "img_codec.h"
-#include "ptf_write.h"
-#include "staging.h"
-#include "tiff_inc.h"
-#include "wsi.h"
-#include "wsi_session.h"
+#include "pyr/dcm_color.h"
+#include "pyr/dcm_series.h"
+#include "pyr/dcm_write.h"
+#include "pyr/img_codec.h"
+#include "pyr/ptf_write.h"
+#include "pyr/staging.h"
+#include "pyr/tiff_inc.h"
+#include "pyr/wsi.h"
+#include "pyr/wsi_session.h"
 
 #include <algorithm>
 #include <chrono>

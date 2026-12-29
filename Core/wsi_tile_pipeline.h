@@ -7,8 +7,8 @@
 // Internal to pyra_core: the tile load/decode pipeline that wsi.cpp owns, as
 // the render path in wsi_render.cpp uses it. Not part of the library interface.
 
-#include "img_codec.h"
-#include "wsi.h"
+#include "pyr/img_codec.h"
+#include "pyr/wsi.h"
 
 #include <atomic>
 #include <chrono>

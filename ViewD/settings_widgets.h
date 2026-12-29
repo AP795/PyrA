@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "../Pvue/settings.h"
-#include "../Pvue/view_nav.h"
+#include "pvue/settings.h"
+#include "pvue/view_nav.h"
 
 #include <pyra/pyra.h>
 

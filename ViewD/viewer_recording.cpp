@@ -4,7 +4,7 @@
 
 #include "viewer_recording.h"
 
-#include "recording.h"
+#include "pvue/recording.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

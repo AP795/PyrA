@@ -128,6 +128,9 @@ endif()
 # The DICOM writer and helpers compile in every build; without DCMTK their
 # entry points report that DICOM is unavailable.
 set(PYRA_CORE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Core")
+# include/pyra/ is the installed C interface; include/pyr/ (the C++ reader) and
+# include/pvue/ (the display layer) serve code built in this tree or by a host.
+set(PYRA_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set(PYR_SOURCES
 	dcm_color.cpp
 	dcm_frames.cpp
@@ -158,7 +161,8 @@ set(PYR_SOURCES
 	wsi_tif.cpp
 	wsi_zyp.cpp)
 
-set(PYR_HEADERS
+# Headers for code outside the reader, spelled "pyr/<name>"; the rest stay in Core.
+set(PYR_PUBLIC_HEADERS
 	build_config.h
 	dcm_color.h
 	dcm_frames.h
@@ -169,26 +173,22 @@ set(PYR_HEADERS
 	gallery_scan.h
 	geom.h
 	img_codec.h
-	img_czi.h
 	img_htj2k.h
-	img_htj2k_quantization.h
-	img_jxr.h
 	img_tiff.h
 	ipx_imd.h
 	ipx_layout.h
-	metaseries.h
 	ipx_names.h
+	metaseries.h
+	ptf_subset.h
 	ptf_tags.h
 	ptf_write.h
-	ptf_subset.h
 	pwhl.h
 	pyr.h
 	pyr_barcode.h
 	pyr_rt.h
-	pyr_text.h
 	pyr_win.h
 	remote_pyramid.h
-	synthetic.h
+	staging.h
 	tiff_inc.h
 	wsi.h
 	wsi_cache.h
@@ -196,7 +196,14 @@ set(PYR_HEADERS
 	wsi_formats.h
 	wsi_session.h
 	wsi_session_registry.h
-	wsi_tif_aux.h
+	wsi_tif_aux.h)
+
+set(PYR_PRIVATE_HEADERS
+	img_czi.h
+	img_htj2k_quantization.h
+	img_jxr.h
+	pyr_text.h
+	synthetic.h
 	wsi_tile_pipeline.h)
 
 if(PYR_WITH_DCMTK)
@@ -207,8 +214,9 @@ if(PYR_WITH_CZI)
 endif()
 
 list(TRANSFORM PYR_SOURCES PREPEND "${PYRA_CORE_SOURCE_DIR}/")
-list(TRANSFORM PYR_HEADERS PREPEND "${PYRA_CORE_SOURCE_DIR}/")
-add_library(pyra_core STATIC ${PYR_SOURCES} ${PYR_HEADERS})
+list(TRANSFORM PYR_PRIVATE_HEADERS PREPEND "${PYRA_CORE_SOURCE_DIR}/")
+list(TRANSFORM PYR_PUBLIC_HEADERS PREPEND "${PYRA_INCLUDE_DIR}/pyr/")
+add_library(pyra_core STATIC ${PYR_SOURCES} ${PYR_PRIVATE_HEADERS} ${PYR_PUBLIC_HEADERS})
 set_target_properties(pyra_core PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_features(pyra_core PUBLIC cxx_std_20)
 set(USE_OPENJPEG ${PYR_WITH_OPENJPEG})
@@ -224,7 +232,7 @@ configure_file(
 	${CMAKE_CURRENT_BINARY_DIR}/generated/pyr_build_config_generated.h)
 
 target_include_directories(pyra_core PUBLIC
-	"${PYRA_CORE_SOURCE_DIR}"
+	"${PYRA_INCLUDE_DIR}"
 	${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(pyra_core PUBLIC TIFF::TIFF JPEG::JPEG Threads::Threads)
 
@@ -265,12 +273,12 @@ if(PYR_WITH_JXL)
 endif()
 
 add_library(pyra SHARED Core/pyra_c.cpp Core/pyra_api_internal.h Core/pyra_openslide.cpp
-	Core/pyra_openslide.h Core/include/pyra/pyra.h)
+	Core/pyra_openslide.h include/pyra/pyra.h)
 add_library(Pyra::pyra ALIAS pyra)
 target_compile_features(pyra PRIVATE cxx_std_20)
 target_compile_definitions(pyra PRIVATE PYRA_BUILDING_LIBRARY=1)
 target_include_directories(pyra PUBLIC
-	$<BUILD_INTERFACE:${PYRA_CORE_SOURCE_DIR}/include>
+	$<BUILD_INTERFACE:${PYRA_INCLUDE_DIR}>
 	$<INSTALL_INTERFACE:include>)
 target_link_libraries(pyra PRIVATE pyra_core)
 set_target_properties(pyra PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 4
@@ -294,7 +302,7 @@ install(TARGETS pyra EXPORT PyraTargets
 	RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 	LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 	ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(FILES Core/include/pyra/pyra.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pyra)
+install(FILES include/pyra/pyra.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pyra)
 install(FILES license.md DESTINATION ${CMAKE_INSTALL_DATADIR}/Pyra)
 set(pyra_notice_destination "${CMAKE_INSTALL_DATADIR}/Pyra/third-party")
 # The CZI sub-block decoders are compiled from Deps/ in every build that enables them.
@@ -358,6 +366,7 @@ if(BUILD_TESTING)
 	add_executable(pyra_standalone_test Tests/standalone_test.cpp Tests/wsi_buffers_test.cpp Tests/ptf_subset_test.cpp
 		Tests/img_jxr_test.cpp)
 	target_link_libraries(pyra_standalone_test PRIVATE pyra_core)
+	target_include_directories(pyra_standalone_test PRIVATE "${PYRA_CORE_SOURCE_DIR}")
 	file(MAKE_DIRECTORY "${PYRA_TEST_OUTPUT_DIRECTORY}")
 	add_test(NAME pyra_standalone COMMAND pyra_standalone_test
 		"${PYRA_TEST_OUTPUT_DIRECTORY}")
@@ -398,12 +407,10 @@ if(BUILD_TESTING)
 	target_link_libraries(pyra_metaseries_test PRIVATE pyra_core TIFF::TIFF)
 	add_test(NAME pyra_metaseries COMMAND pyra_metaseries_test "${PYRA_TEST_OUTPUT_DIRECTORY}/metaseries")
 	set_tests_properties(pyra_metaseries PROPERTIES TIMEOUT 60)
-	target_include_directories(pyra_jpeg_colour_test PRIVATE "${PYRA_CORE_SOURCE_DIR}")
 	target_link_libraries(pyra_jpeg_colour_test PRIVATE Pyra::pyra TIFF::TIFF)
 	add_test(NAME pyra_jpeg_colour COMMAND pyra_jpeg_colour_test "${PYRA_TEST_OUTPUT_DIRECTORY}/jpeg_colour")
 	if(PYRA_WITH_OPENSLIDE)
 		add_executable(pyra_openslide_test Tests/openslide_test.cpp)
-		target_include_directories(pyra_openslide_test PRIVATE "${PYRA_CORE_SOURCE_DIR}")
 		target_link_libraries(pyra_openslide_test PRIVATE Pyra::pyra TIFF::TIFF)
 		add_test(NAME pyra_openslide COMMAND pyra_openslide_test "${PYRA_TEST_OUTPUT_DIRECTORY}/openslide")
 		set_tests_properties(pyra_openslide PROPERTIES FIXTURES_SETUP pyra_openslide_fixture)
@@ -446,7 +453,7 @@ if(PYR_WITH_CZI)
 # PyrA's own sub-block decoders against libCZI's, which only this build has.
 	if(BUILD_TESTING AND PYR_WITH_JXR AND PYR_WITH_ZSTD)
 		add_executable(pyra_czi_decode_test Tests/czi_decode_test.cpp)
-		target_include_directories(pyra_czi_decode_test PRIVATE ${LIBCZI_INCLUDE_DIR})
+		target_include_directories(pyra_czi_decode_test PRIVATE ${LIBCZI_INCLUDE_DIR} "${PYRA_CORE_SOURCE_DIR}")
 		target_link_libraries(pyra_czi_decode_test PRIVATE pyra_core ${LIBCZI_LIBRARY})
 		add_test(NAME pyra_czi_decode COMMAND pyra_czi_decode_test)
 		get_filename_component(PYRA_LIBCZI_BIN "${LIBCZI_LIBRARY}" DIRECTORY)

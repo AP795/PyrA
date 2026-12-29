@@ -14,6 +14,7 @@ set(PYRA_CLIENT_MAX_THREADS 8)
 
 add_executable(pvue_client pvue_client.cpp)
 target_link_libraries(pvue_client PRIVATE pyra_pvue pyra)
+target_include_directories(pvue_client PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_definitions(pvue_client PRIVATE PYRA_CLIENT_MAX_THREADS=${PYRA_CLIENT_MAX_THREADS})
 set(pvue_client_exports _malloc _free _pvue_client_open _pvue_client_close
 	_pvue_client_composite_count _pvue_client_composite_planes _pvue_client_put

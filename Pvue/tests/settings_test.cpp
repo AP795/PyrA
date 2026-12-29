@@ -5,7 +5,7 @@
 // Pvue's viewer settings against tests/vectors/settings.txt, the cases
 // web/pvue_view_test.cjs checks on the JS twin (Pvue.settings).
 
-#include "settings.h"
+#include "pvue/settings.h"
 #include "vectors.h"
 
 #include <set>

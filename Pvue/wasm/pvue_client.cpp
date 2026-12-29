@@ -8,11 +8,11 @@
 // the server sends as they are stored. Flat exports for pvue_worker.js; one
 // slide at a time, used from one worker thread.
 
-#include "cache_text.h"
+#include "pvue/cache_text.h"
 #include "display_rgba.h"
-#include "pvue_cache.h"
-#include "pvue_http.h"
-#include "view_compose.h"
+#include "pvue/pvue_cache.h"
+#include "pvue/pvue_http.h"
+#include "pvue/view_compose.h"
 
 #include <pyra/pyra.h>
 

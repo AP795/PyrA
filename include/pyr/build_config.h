@@ -11,7 +11,7 @@
 // A host may supply "pyr_host_config.h" on the include path before applying
 // these defaults. CMake consumers opt in with PYR_USE_HOST_CONFIG.
 #if defined(PYR_USE_HOST_CONFIG) || (!defined(PYR_USE_GENERATED_BUILD_CONFIG) && __has_include("pyr_host_config.h"))
-#include "pyr_host_config.h"
+#include "../../../prj/pyr_host_config.h"
 #endif
 
 #ifndef USE_OPENSLIDE

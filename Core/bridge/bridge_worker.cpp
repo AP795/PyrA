@@ -4,7 +4,7 @@
 
 #include "bridge_worker.h"
 
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 
 #include <cstring>
 #include <limits>

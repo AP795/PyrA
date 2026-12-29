@@ -4,11 +4,11 @@
 
 #include "pyra_openslide.h"
 
-#include "build_config.h"
+#include "pyr/build_config.h"
 #include "pyra_api_internal.h"
 
 #if USE_OPENSLIDE
-#include "wsi.h"
+#include "pyr/wsi.h"
 
 #include <openslide.h>
 

@@ -40,7 +40,7 @@ const kSideMaxShare = 0.6;
 const kSideKeyStepPx = 16;
 // Views are rendered at most every config.render_delay_ms while navigating, not
 // after it stops; config.colour_channel names a slide's R, G and B channels
-// shown in colour (Pvue/pvue_view.h, through /api/state).
+// shown in colour (pvue/pvue_view.h, through /api/state).
 
 // The slide report (Pvue.SlideReport): how long the user waited for the display
 // after an action, and each cache's hit ratio and peak, kept for the open slide.

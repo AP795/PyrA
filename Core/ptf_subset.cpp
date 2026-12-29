@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "ptf_subset.h"
+#include "pyr/ptf_subset.h"
 
-#include "pyr_rt.h"
-#include "staging.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/staging.h"
 
 #include <algorithm>
 #include <atomic>

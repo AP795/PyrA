@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 
 #include <pyra/pyra.h>
 

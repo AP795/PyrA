@@ -7,11 +7,11 @@
 #include "bridge_worker.h"
 #include "chunk_internal.h"
 #include "chunk_pyramid.h"
-#include "dcm_series.h"
-#include "pyr_rt.h"
-#include "staging.h"
-#include "wsi.h"
-#include "wsi_session.h"
+#include "pyr/dcm_series.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/staging.h"
+#include "pyr/wsi.h"
+#include "pyr/wsi_session.h"
 
 #include <algorithm>
 #include <atomic>

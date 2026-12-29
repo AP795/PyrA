@@ -5,7 +5,7 @@
 // The recording both viewers replay (recording.h): its fit rule, its text and
 // the replay report.
 
-#include "recording.h"
+#include "pvue/recording.h"
 
 #include <format>
 #include <stdexcept>

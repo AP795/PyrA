@@ -27,10 +27,10 @@
 // level of one focal plane, strips of LZW or JPEG, which any TIFF reader opens
 // (PyrA through a gallery).
 
-#include "geom.h"
-#include "img_codec.h"
-#include "img_tiff.h"
-#include "pwhl.h"
+#include "pyr/geom.h"
+#include "pyr/img_codec.h"
+#include "pyr/img_tiff.h"
+#include "pyr/pwhl.h"
 
 #include <cstdint>
 #include <filesystem>

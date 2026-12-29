@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "view_nav.h"
+#include "pvue/view_nav.h"
 
 #include <algorithm>
 #include <cmath>

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "viewport.h"
-#include "view_frame.h"
+#include "pvue/view_frame.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>

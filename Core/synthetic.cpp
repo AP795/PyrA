@@ -4,11 +4,11 @@
 
 #include "synthetic.h"
 
-#include "dcm_series.h"
-#include "dcm_write.h"
-#include "ptf_write.h"
-#include "pyr_rt.h"
-#include "staging.h"
+#include "pyr/dcm_series.h"
+#include "pyr/dcm_write.h"
+#include "pyr/ptf_write.h"
+#include "pyr/pyr_rt.h"
+#include "pyr/staging.h"
 
 #include <algorithm>
 #include <atomic>

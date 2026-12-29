@@ -7,7 +7,7 @@
 // - the frame rules every viewer uses: a view plus its halo band (haloRequest),
 //   and when a prepared frame still serves a view (servesView, needsRender);
 // - PvueClient, which drives the browser client (pvue_worker.js) for one slide;
-// - SlideReport, the report a viewer shows when a slide closes (../slide_report.h).
+// - SlideReport, the report a viewer shows when a slide closes (pvue/slide_report.h).
 // Views are requests {epoch, generation, plane, display, x, y, width, height,
 // mpp} in microns; `display` asks for the display view around `plane` (a
 // channel composite where the slide has one).
@@ -15,7 +15,7 @@
 (function (/** @type {{Pvue: PvueViewApi}} */ global) {
 'use strict';
 
-// The frame rules, twins of ../view_frame.h; ../tests/vectors/view_frame.txt
+// The frame rules, twins of pvue/view_frame.h; ../tests/vectors/view_frame.txt
 // holds the cases both test suites check. Rectangles are {x, y, width, height,
 // mpp} in microns.
 const clampTo = (value, low, high) => Math.min(Math.max(value, low), high);
@@ -180,7 +180,7 @@ function needsRender(frame, inflight, view, halo) {
 	return !(frame?.complete && servesView(frame.request, view, halo)) && !servesView(inflight, view, halo);
 }
 
-// Navigation, the JS twin of ../view_nav.h; ../tests/vectors/view_nav.txt holds
+// Navigation, the JS twin of pvue/view_nav.h; ../tests/vectors/view_nav.txt holds
 // the cases both test suites check. `limits` are view_nav.h's constants as the
 // server sends them (nav_limits_json: zoom_step, zoom_step_min, zoom_step_max,
 // zoom_in_limit, wheel_max_notches, key_pan). Sizes and offsets are device
@@ -477,7 +477,7 @@ function peakCell(last, peak) {
 	return `${mib(peak)} / ${mib(cap)} MiB (${tenths(Math.floor((peak * 1000 + Math.floor(cap / 2)) / cap))}%)`;
 }
 
-// A cache panel's row, the JS twin of ../cache_text.h (cache_text, cache_title,
+// A cache panel's row, the JS twin of pvue/cache_text.h (cache_text, cache_title,
 // level_text); ../tests/vectors/cache_text.txt holds the cases both test suites
 // check. `row` is {bytes, cap, held, hits, misses, bypassed} as /api/cache and
 // PvueClient.cacheUsage give it; an absent figure is unknown.

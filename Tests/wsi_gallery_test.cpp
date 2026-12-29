@@ -7,8 +7,8 @@
 // interface opens the ".glr" manifest. The directory is also the GUI and web
 // viewer tests' fixture (images/<name>/<name>.glr).
 
-#include "gallery_scan.h"
-#include "tiff_inc.h"
+#include "pyr/gallery_scan.h"
+#include "pyr/tiff_inc.h"
 
 #include <pyra/pyra.h>
 

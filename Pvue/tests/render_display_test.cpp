@@ -5,7 +5,7 @@
 // render_display on real slides: the channel fixtures written by
 // pyra_standalone (write_c_api_channel_fixtures) into the test output folder.
 
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
 #include <pyra/pyra.h>
 

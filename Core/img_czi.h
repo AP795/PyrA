@@ -12,7 +12,7 @@
 // build without the loader - a remote client - still renders CZI tiles. JPEG XR
 // comes from the bundled jxrlib (BSD) and zstd from the bundled zstd (BSD).
 
-#include "build_config.h"
+#include "pyr/build_config.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -8,7 +8,7 @@
 
 #if PYRA_WEB_WITH_BRIDGE
 #include "chunk_process.h"
-#include "pyr_rt.h"
+#include "pyr/pyr_rt.h"
 #include "pyra_subprocess.h"
 #endif
 

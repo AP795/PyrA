@@ -8,9 +8,9 @@
 // rule without the C API library. The renders over a pyra_wsi are in
 // view_compose.cpp.
 
-#include "view_compose.h"
+#include "pvue/view_compose.h"
 
-#include "pyr.h"
+#include "pyr/pyr.h"
 
 #include <algorithm>
 #include <array>

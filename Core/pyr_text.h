@@ -6,7 +6,7 @@
 
 // Locale-independent ASCII text helpers shared by the loaders and scanners.
 
-#include "wsi_formats.h"
+#include "pyr/wsi_formats.h"
 
 #include <cctype>
 #include <string>

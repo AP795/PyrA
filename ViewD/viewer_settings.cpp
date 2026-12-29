@@ -4,7 +4,7 @@
 
 #include "viewer_settings.h"
 
-#include "settings.h"
+#include "pvue/settings.h"
 
 #include <QDir>
 #include <QFileInfo>

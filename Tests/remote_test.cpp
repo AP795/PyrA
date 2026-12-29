@@ -10,7 +10,7 @@
 // levels of three pixel types and a multi-plane z-stack; extra SLIDE arguments
 // are real slides checked the same way.
 
-#include "ptf_write.h"
+#include "pyr/ptf_write.h"
 
 #include <pyra/pyra.h>
 

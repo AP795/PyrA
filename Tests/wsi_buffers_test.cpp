@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
 #include <chrono>
 #include <format>

@@ -22,8 +22,8 @@
 //    acquisition. Nothing existing is rewritten; a failure before publication
 //    leaves the slide untouched.
 
-#include "img_codec.h"
-#include "pyr.h"
+#include "pyr/img_codec.h"
+#include "pyr/pyr.h"
 
 #include <filesystem>
 #include <functional>

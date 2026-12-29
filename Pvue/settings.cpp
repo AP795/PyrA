@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "settings.h"
-#include "pvue_http.h"
+#include "pvue/settings.h"
+#include "pvue/pvue_http.h"
 
 #include <algorithm>
 #include <array>

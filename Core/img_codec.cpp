@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "img_codec.h"
+#include "pyr/img_codec.h"
 
 #include "img_czi.h"
-#include "img_htj2k.h"
+#include "pyr/img_htj2k.h"
 #include "img_jxr.h"
-#include "img_tiff.h"
-#include "pyr_rt.h"
+#include "pyr/img_tiff.h"
+#include "pyr/pyr_rt.h"
 
 #include <algorithm>
 #include <chrono>

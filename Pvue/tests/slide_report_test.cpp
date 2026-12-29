@@ -6,7 +6,7 @@
 // web/pvue_view_test.cjs (test_slide_report_reference_sequence), which keeps
 // the JS twin writing the same report.
 
-#include "slide_report.h"
+#include "pvue/slide_report.h"
 
 #include <algorithm>
 #include <format>

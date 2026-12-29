@@ -2,14 +2,14 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "cache_text.h"
-#include "pvue_cache.h"
-#include "settings.h"
-#include "synthetic_codecs.h"
-#include "view_compose.h"
-#include "view_entries.h"
-#include "view_frame.h"
-#include "view_nav.h"
+#include "pvue/cache_text.h"
+#include "pvue/pvue_cache.h"
+#include "pvue/settings.h"
+#include "pvue/synthetic_codecs.h"
+#include "pvue/view_compose.h"
+#include "pvue/view_entries.h"
+#include "pvue/view_frame.h"
+#include "pvue/view_nav.h"
 #include "web_server.h"
 #include "web_analyse.h"
 #include "web_recording.h"

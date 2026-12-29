@@ -235,7 +235,7 @@ the server's. A revisited area can be served from the browser's tile cache.
   JPEG one; a larger server PBF can be set in Settings there.
 - **Caches panel.** Above Metadata, the server's and the browser's tile caches
   (TBF compressed, PBF decoded) show the bytes each has in use of its budget
-  (`Pvue/pvue_cache.h`: the bytes the cache holds for its tiles - a TBF tile
+  (`include/pvue/pvue_cache.h`: the bytes the cache holds for its tiles - a TBF tile
   at its own encoded size, a PBF tile in a slot of its level's tile size; tiles
   of levels the server synthesized
   are held outside the caches and not counted), refreshed

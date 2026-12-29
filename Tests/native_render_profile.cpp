@@ -12,7 +12,7 @@
 // A small tbf_mib/pxb_mib forces steady-state eviction: the churn case where
 // cache bookkeeping, not decode, can dominate.
 
-#include "wsi.h"
+#include "pyr/wsi.h"
 
 #include <algorithm>
 #include <chrono>

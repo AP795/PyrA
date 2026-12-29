@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Alexandre Papine
 // SPDX-License-Identifier: MIT
 
-#include "cache_text.h"
+#include "pvue/cache_text.h"
 
 #include <format>
 
