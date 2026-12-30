@@ -17,6 +17,10 @@
 // older one of its own lane between passes. Passes of different lanes never
 // overlap, so the tiles one render asked for are the tiles it takes.
 //
+// The module keeps the samples of each lane's last render: a request with
+// `recolour` for the very view its lane holds gets it in the new contrast without
+// a tile, and 'auto' and 'pixel' tasks read the view's samples.
+//
 // The page addresses the server through URL templates with {generation},
 // {level} and {tile} placeholders and sends its own headers (Pvue.PvueClient).
 //
@@ -43,7 +47,7 @@ const kClientUrl = new URL(self.location.href).searchParams.get('client') || 'pv
 /**
  * The open slide: its open task and what the worker keeps for it.
  * @typedef {Extract<PvueWorkerTask, {type: 'open'}> & {headers: Record<string, string>,
- *   latest: Partial<Record<PvueLane, number>>, abort: AbortController,
+ *   latest: Partial<Record<PvueLane, number>>, held: Partial<Record<PvueLane, PvueView | null>>, abort: AbortController,
  *   opening?: Promise<PvueComposite[] | undefined>}} WorkerSlide
  */
 
@@ -228,6 +232,20 @@ function clientFrameBytes(width, height) {
 	return module.HEAPU8.subarray(pointer, pointer + width * height * 4);
 }
 
+/** @param {PvueView} request */
+function setTarget(request) {
+	const {low, high, gamma} = request.contrast ?? {low: 0, high: 1, gamma: 1};
+	module._pvue_client_target?.(Number(request.lane === 'overview'), low, high, gamma);
+}
+
+// `held` is the very picture `request` asks for, whatever their contrasts.
+/** @param {PvueView | null | undefined} held @param {PvueView} request */
+function holds(held, request) {
+	return Boolean(held) && held.plane === request.plane && Boolean(held.display) === Boolean(request.display) &&
+		Boolean(held.icc) === Boolean(request.icc) && held.x === request.x && held.y === request.y &&
+		held.width === request.width && held.height === request.height && held.mpp === request.mpp;
+}
+
 // Fetch a view the server renders as lossless HTJ2K or raw RGBA.
 /** @param {WorkerSlide} slide @param {PvueView} request */
 async function serverRender(slide, request) {
@@ -235,7 +253,8 @@ async function serverRender(slide, request) {
 	if (!current(slide, request)) return;
 	const params = new URLSearchParams(/** @type {Record<string, any>} */ ({generation: slide.generation, plane: request.plane,
 		display: Boolean(request.display), icc: request.icc ? '1' : '0', x: request.x,
-		y: request.y, width: request.width, height: request.height, mpp: request.mpp, encoding: 'htj2k'}));
+		y: request.y, width: request.width, height: request.height, mpp: request.mpp, encoding: 'htj2k',
+		...request.contrast, ...(request.recolour ? {recolour: '1'} : {})}));
 	const response = await api(slide, `${fill(slide.urls.render, {generation: slide.generation})}?${params}`);
 	const body = new Uint8Array(await response.arrayBuffer());
 	if (!current(slide, request)) return;
@@ -293,10 +312,44 @@ function missingTiles() {
 	return Array.from({length: count}, (_, i) => [module.HEAPU32[base + 2 * i], module.HEAPU32[base + 2 * i + 1]]);
 }
 
+/** @param {WorkerSlide} slide @param {PvueView} request @param {boolean} complete @param {RenderStats} stats */
+function postFrame(slide, request, complete, stats) {
+	const width = module._pvue_client_width();
+	const height = module._pvue_client_height();
+	const {image, transfer} = frameImage(slide, clientFrameBytes(width, height), width, height, false);
+	postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'frame', generation: slide.generation, request, width, height,
+		...image, complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}), transfer);
+}
+
+// Low and High that fit the part of the held view inside `view`, or null.
+/** @param {PvueView} view @returns {PvueContrast | null} */
+function autoContrast(view) {
+	const pointer = module?._pvue_client_auto?.(view.x, view.y, view.width, view.height, view.mpp);
+	if (!pointer) return null;
+	const [low, high] = module.HEAPF64.slice(pointer >> 3, (pointer >> 3) + 2);
+	return {low, high, gamma: view.contrast?.gamma ?? 1};
+}
+
+// The held view is of the plane `request` names.
+/** @param {WorkerSlide} slide @param {{plane: number, display?: boolean}} request */
+function showsPlane(slide, request) {
+	const held = slide.held.view;
+	return Boolean(held) && held.plane === request.plane && Boolean(held.display) === Boolean(request.display);
+}
+
 // One pass: post the terminal frame, or fetch the tiles needed for another pass.
 /** @param {WorkerSlide} slide @param {PvueView} request @param {RenderStats} stats @param {boolean} last */
 async function pass(slide, request, stats, last) {
 	const started = performance.now();
+	const lane = request.lane || 'view';
+	setTarget(request);
+	if (request.recolour && holds(slide.held[lane], request) && module._pvue_client_recolour?.()) {
+		stats.ms += performance.now() - started;
+		postFrame(slide, request, true, stats);
+		return true;
+	}
+// Complete views only: a pass that lacks tiles leaves the lane without samples to read.
+	slide.held[lane] = null;
 	const status = request.display
 		? module._pvue_client_render_display(request.plane, request.x, request.y, request.width, request.height, request.mpp,
 			Number(Boolean(request.icc)))
@@ -306,12 +359,9 @@ async function pass(slide, request, stats, last) {
 	if (status !== kStatusOk && status !== kStatusIncomplete) throw new Error(clientError());
 	let missing = status === kStatusIncomplete ? missingTiles() : [];
 	const complete = status === kStatusOk;
+	if (complete) slide.held[lane] = request;
 	if (complete || last || !missing.length) {
-		const width = module._pvue_client_width();
-		const height = module._pvue_client_height();
-		const {image, transfer} = frameImage(slide, clientFrameBytes(width, height), width, height, false);
-		postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'frame', generation: slide.generation, request, width, height,
-			...image, complete, ms: stats.ms, tiles: stats.tiles, bytes: stats.bytes}), transfer);
+		postFrame(slide, request, complete, stats);
 		return true;
 	}
 	while (missing.length && current(slide, request)) {
@@ -356,7 +406,7 @@ onmessage = (/** @type {MessageEvent<PvueWorkerTask>} */ event) => {
 	if (task.type === 'open') {
 		session?.abort.abort();
 		/** @type {WorkerSlide} */
-		const slide = {...task, headers: task.headers || {}, latest: {}, abort: new AbortController()};
+		const slide = {...task, headers: task.headers || {}, latest: {}, held: {}, abort: new AbortController()};
 		session = slide;
 		slide.opening = alone(() => open(slide));
 		slide.opening.then(found => {
@@ -381,6 +431,14 @@ onmessage = (/** @type {MessageEvent<PvueWorkerTask>} */ event) => {
 				generation: slide.generation, plane: request.plane, display: Boolean(request.display), lane, request, server,
 				message: error.message}));
 		});
+	} else if (task.type === 'auto') {
+// Between passes of a render nothing is held; the answer is then "nothing".
+		postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'auto', generation: slide.generation, id: task.id,
+			contrast: showsPlane(slide, task.request) ? autoContrast(task.request) : null}));
+	} else if (task.type === 'pixel') {
+		postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'pixel', generation: slide.generation, id: task.id,
+			text: showsPlane(slide, task.request) && module._pvue_client_pixel_text
+				? module.UTF8ToString(module._pvue_client_pixel_text(task.x, task.y)) : ''}));
 	} else if (task.type === 'cache') {
 		slide.opening.then(() => {
 			if (slide === session) postMessage(/** @satisfies {PvueWorkerReply} */ ({type: 'cache', generation: slide.generation,

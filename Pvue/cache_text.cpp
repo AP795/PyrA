@@ -112,7 +112,8 @@ std::string cache_title ( const CacheRow &row, bool compressed )
 
 bool level_use ( pyra_wsi *wsi, int32_t level, LevelUse *use )
 {
-	auto usage = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
+	auto usage = pyra_cache_usage{};
+	usage.struct_size = sizeof( usage );
 	return wsi && pyra_get_cache_usage( wsi, level, &usage, nullptr ) == PYRA_OK && level_use_of( usage, use );
 }
 

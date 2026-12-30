@@ -9,6 +9,8 @@
 // C API, so the same code renders a slide opened from its file and the browser
 // client's remote ("sister") slide, which holds the server's stored tiles.
 
+#include "contrast.h"
+
 #include <pyra/pyra.h>
 
 #include <array>
@@ -100,7 +102,28 @@ struct ViewRect {
 };
 
 
-// A rendered view. The sample buffers are scratch the next render reuses.
+// What a frame's samples are, as its render left them: enough to colour them
+// again and to read them, without the slide.
+struct FrameContent {
+// One plane's samples (Frame::samples) or a composite's R, G and B
+// (Frame::channel_samples); 0: the frame holds none.
+	uint32_t layers = 0;
+	std::array<pyra_image_layout, 3> layouts{};
+	std::array<double, 3> ranges{};		// full-scale sample values
+	ViewRect view;
+	pyra_rect bounds{};					// of the plane, a composite's R plane
+	double native_mpp = 1;
+	bool complete = false;				// no tile was missing
+// The profile applied, null without one; borrowed, like every C API pointer,
+// until the slide closes.
+	pyra_image_color_info color{};
+};
+
+
+// A rendered view. The next render reuses the buffers. Its samples stay with it
+// for recolour_frame, frame_auto_contrast and frame_pixel_text, so a viewer
+// renders its overview into a frame of its own, and drops both when it closes
+// the slide.
 struct Frame {
 	std::vector<unsigned char> rgba;
 	uint32_t width = 0;
@@ -108,19 +131,42 @@ struct Frame {
 	std::vector<unsigned char> samples;
 	std::vector<unsigned char> channel_samples[3];
 	std::vector<uint8_t> coverage;
+	FrameContent content;
 };
 
 
 // One plane rendered to RGBA8 by display_rgba (any pixel format). Returns OK,
-// INCOMPLETE (missing tiles are background) or the failure.
+// INCOMPLETE (missing tiles are background) or the failure. A contrast maps the
+// samples or, where a profile applies, its sRGB output.
 pyra_status render_plane ( pyra_wsi *wsi, uint32_t plane, const ViewRect &view, Frame *frame,
-	std::string *error, bool apply_icc = false );
+	std::string *error, bool apply_icc = false, const Contrast &contrast = {} );
 
 
 // The recipe's view: a composite renders each of its planes and composes them,
-// INCOMPLETE when any plane is; any other recipe renders its plane.
+// INCOMPLETE when any plane is; any other recipe renders its plane. A composite's
+// channels share the contrast, each over its own range.
 pyra_status render_display ( pyra_wsi *wsi, const DisplayRecipe &recipe, const ViewRect &view, Frame *frame,
-	std::string *error, bool apply_icc = false );
+	std::string *error, bool apply_icc = false, const Contrast &contrast = {} );
+
+
+// The frame's samples coloured again under `contrast`: the pixels a render with
+// it would give, without reading the slide. False when the frame holds none.
+bool recolour_frame ( Frame *frame, const Contrast &contrast );
+
+
+// Auto (contrast.h) over the part of a complete frame inside `visible` and
+// inside the slide: sets low and high and keeps gamma. An RGB plane's three
+// components, or a composite's channels, share one window, which keeps their
+// balance. False when the frame is incomplete or shows no slide there.
+bool frame_auto_contrast ( const Frame &frame, const ViewRect &visible, Contrast *contrast );
+
+
+// The stored sample a complete frame shows at a metric position, before contrast
+// and profile, and the native pixel it stands for:
+// "x 12034, y 8551 · 1874" or "x 12034, y 8551 · R 201 G 187 B 214"; "≈ 1874"
+// when the frame is coarser than the native resolution. Empty outside the frame
+// or the slide, and for an incomplete frame.
+std::string frame_pixel_text ( const Frame &frame, double x_um, double y_um );
 
 
 // One rendered grey channel, as the C API returned it.

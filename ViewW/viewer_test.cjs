@@ -10,106 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-// What the server's /api/open lists (Pvue's view_entries): the colour
-// composites around the `composites` reference planes first, then every plane.
-function serverViews(planes, composites = []) {
-	const zLabel = plane => plane.z_is_index ? `Z plane ${plane.z + 1}` : `Z ${plane.z} µm`;
-	const entry = (plane, display) => ({key: display ? `display:${plane.index}` : String(plane.index), plane: plane.index,
-		display, channel: display ? 'Colour (R, G, B)' : plane.channel, z: plane.z, z_is_index: Boolean(plane.z_is_index),
-		label: `${display ? 'Colour (R, G, B)' : plane.channel || 'Default'} · ${zLabel(plane)}`, z_label: zLabel(plane)});
-	return [...composites.map(index => entry(planes[index], true)), ...planes.map(plane => entry(plane, false))];
-}
-
-// The /api/open answer for `planes`.
-function openAnswer(planes, composites = []) {
-	return {generation: 9, open_ms: 1, planes, properties: [], views: serverViews(planes, composites),
-		preferred_view: composites.length ? `display:${composites[0]}` : String(planes[0].index)};
-}
-
-// The server's settings_json(): the texts are the Pvue vectors' (the C++ test
-// pins each to settings.cpp), the bounds settings.h's.
-function settingsJson() {
-	const lines = fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'tests', 'vectors', 'settings.txt'), 'utf8').split(/\r?\n/);
-	const texts = {};
-	for (const line of lines.filter(line => line.startsWith('text '))) {
-		const arrow = line.indexOf('->');
-		texts[line.slice(5, arrow).trim()] = line.slice(arrow + 2).trim();
-	}
-	return {texts, tbf_min: 1, pbf_min: 0, cache_max_mib: 1048576, client_cache_max_mib: 768, halo_default: 20, halo_max: 50};
-}
-
-// Exercise the shipped script and its event wiring with a minimal DOM. These
-// checks do not replace browser layout, painting, or native range-input checks.
-async function viewer(dicom = true, {globals = {}, client = false, local = true, responses = {}, initial = ''} = {}) {
-	const elements = new Map();
-	function element(id) {
-		if (!elements.has(id)) elements.set(id, {
-			value: '0', width: 640, height: 480, clientWidth: 640, clientHeight: 480,
-			listeners: {}, attributes: {}, options: [{}, {}], children: [], classes: new Set(),
-			style: {props: {}, setProperty(name, value) { this.props[name] = value; }},
-			getBoundingClientRect() { return {left: 0, right: 1000, width: 1000}; },
-			classList: {toggle(name, on) { const set = elements.get(id).classes; if (on) set.add(name); else set.delete(name); }},
-			addEventListener(name, handler) { this.listeners[name] = handler; },
-			close() { this.open = false; }, showModal() { this.open = true; },
-			setAttribute(name, value) { this.attributes[name] = value; },
-			getContext() { return new Proxy({}, {get: () => () => {}}); },
-			replaceChildren(...children) { this.children = children; }
-		});
-		return elements.get(id);
-	}
-	const config = {max_edge: 4096, root: '/images', local, initial_image: initial, tbf_mib: 32, pbf_mib: 32, client, server_pbf_mib: 0, client_tbf_mib: 256, client_pbf_mib: 256, client_cache_max_mib: 768, cache_max_mib: 1048576, render_delay_ms: 35, colour_channel: 'Colour (R, G, B)', nav: {zoom_step: 1.25, zoom_step_min: 1.05, zoom_step_max: 3,
-		zoom_in_limit: 64, wheel_max_notches: 10, key_pan: 0.25}, settings: settingsJson(), threads: 4, view_halo: 20, view_halo_max: 50, synthetic: {
-		codecs: [{id: 1, name: 'JPEG', lossless: false, lossy: true, dicom, tiled: true, untiled: true},
-			{id: 4, name: 'JPEG XL', lossless: true, lossy: true, dicom: false, tiled: true, untiled: false},
-			{id: 6, name: 'LZW', lossless: true, lossy: false, dicom: false, tiled: false, untiled: true}],
-		extensions: {ptf: '.ptf', tiff: '.tif', tiff_alt: '.tiff', dicom: '.dcm'}, untiled_tile: 0,
-		width: 4096, height: 4096, tile: 256, z: 4, mpp: 0.5, codec: 1, quality: 90, tile_min: 64,
-		tile_max: 2048, tile_step: 16, edge_max: 1048576, untiled_edge_max: 16384, z_max: 16, mpp_min: 0.05, mpp_max: 10,
-		z_step: 1, z_step_min: 0.1, z_step_max: 5, focus: 5 / 12, nucleus: 8, nucleus_min: 3, nucleus_max: 40,
-		spacing: 12, spacing_min: 4, spacing_max: 200, positive: 0.3, tumour: 0.4, lymphocytes: 0.4}};
-// Armed timers are kept so a test can fire them; the script holds the id.
-	const timers = [];
-	const fetches = [];
-// Form bodies sent, as [path, fields]; a function in `responses` answers its
-// path with a whole response (a failure, say).
-	const posted = [];
-	const context = vm.createContext({
-		document: {getElementById: element, querySelector: () => ({content: 'test'}),
-			addEventListener() {}, createElement: () => ({})},
-		window: {devicePixelRatio: 1, addEventListener() {}},
-		ResizeObserver: class { observe() {} },
-		fetch: async (url, options = {}) => {
-			const path = String(url).split('?')[0];
-			fetches.push(String(url));
-			if (options.body instanceof URLSearchParams) posted.push([path, Object.fromEntries(options.body)]);
-			if (typeof responses[path] === 'function') return responses[path](String(url), options);
-			return {ok: true, json: async () => path in responses ? responses[path] : config};
-		},
-		setTimeout: callback => timers.push(callback), clearTimeout() {}, URLSearchParams,
-		performance: {now: () => 0}, ImageData: class { constructor(data, width, height) { Object.assign(this, {data, width, height}); } },
-		createImageBitmap: async image => ({width: image.width, height: image.height, close() {}}),
-		...globals
-	});
-	vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'web', 'pvue_view.js'), 'utf8'), context);
-	vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Pvue', 'web', 'pvue_settings.js'), 'utf8'), context);
-	vm.runInContext(fs.readFileSync(path.join(__dirname, 'viewer.js'), 'utf8'), context);
-	await new Promise(setImmediate);
-	const runtime = vm.runInContext('({state, selectPlane, updateControls, viewRequest, setGenerating, doOpen, refreshCache, ' +
-		'matchingPlane, analyseMessage, analyseTables, updateAnalyseButton, changed, haloRequest, needsRender, pump, ' +
-		'dispatchView, showCache, requestOpen, report})', context);
-	const planes = [
-		{index: 0, channel: 'G', z: 9, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
-		{index: 1, channel: 'DAPI', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
-		{index: 2, channel: 'G', z: -3, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
-		{index: 3, channel: 'G', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000}
-	];
-	const views = serverViews(planes, [3]).map(view => ({...planes[view.plane], ...view, index: view.plane}));
-	Object.assign(runtime.state, {image: {planes, views}, views: views.filter(view => !view.display), busy: true,
-		generation: 7});
-	element('plane').value = '2';
-	runtime.selectPlane();
-	return {...runtime, element, context, timers, fetches, posted};
-}
+const {viewer, openAnswer, renderResponse, storage} = require('./viewer_test_page.cjs');
 
 test('test_viewer_z_slider_uses_sorted_positions_in_current_channel', async () => {
 	const {state, element} = await viewer();
@@ -125,7 +26,7 @@ test('test_viewer_z_slider_updates_render_and_preserves_view', async () => {
 	const epoch = state.epoch;
 	element('z-slider').value = '1';
 	element('z-slider').listeners.input();
-	assert.equal(Number(element('plane').value), 3);
+	assert.equal(state.plane.index, 3);
 	assert.equal(state.plane.z, 2);
 	assert.equal(state.plane.channel, 'G');
 	assert.deepEqual([state.x, state.y, state.mpp], [300, 400, 0.5]);
@@ -137,18 +38,36 @@ test('test_viewer_z_slider_updates_render_and_preserves_view', async () => {
 	assert.equal(element('z-slider').attributes['aria-valuetext'], 'Z 2 µm');
 });
 
-test('test_viewer_z_selector_sync_and_single_position_visibility', async () => {
-	const {element} = await viewer();
-	element('plane').value = '0';
-	element('plane').listeners.change();
-	assert.equal(element('z-slider').value, 2);
-	element('plane').value = '1';
-	element('plane').listeners.change();
+// A channel shows its position nearest the focus, and the view stays; one
+// without that position does not move the focus for the next.
+test('test_viewer_channel_change_keeps_focus_and_view', async () => {
+	const {state, element, chooseChannel, chooseZ} = await viewer();
+	Object.assign(state, {x: 300, y: 400, mpp: 0.5});
+	chooseZ(2);
+	chooseChannel('DAPI');
+	assert.equal(state.plane.index, 1);
 	assert.equal(element('z-control').hidden, true);
-	element('plane').value = '3';
-	element('plane').listeners.change();
+	assert.deepEqual([state.x, state.y, state.mpp], [300, 400, 0.5]);
+	chooseChannel('G');
+	assert.equal(state.plane.z, 9);
 	assert.equal(element('z-control').hidden, false);
-	assert.equal(element('z-slider').value, 1);
+	assert.equal(element('z-slider').value, 2);
+	assert.deepEqual([state.x, state.y, state.mpp], [300, 400, 0.5]);
+});
+
+test('test_viewer_channel_list_is_offered_only_for_a_choice', async () => {
+	const {state, element, doOpen, context} = await viewer();
+	const open = async planes => {
+		context.fetch = async () => ({ok: true, json: async () => openAnswer(planes)});
+		await doOpen({epoch: state.epoch, options: {path: 'a.ptf'}});
+	};
+	await open(state.image.planes);
+	assert.equal(element('channel-control').hidden, false);
+	assert.deepEqual(Array.from(element('channel').children, option => option.textContent), ['G', 'DAPI']);
+	await open(state.image.planes.filter(plane => plane.channel === 'G').map((plane, index) =>
+		({...plane, channel: '', index})));
+	assert.equal(element('channel-control').hidden, true);
+	assert.equal(element('z-control').hidden, false);
 });
 
 test('test_viewer_z_slider_disabled_while_opening', async () => {
@@ -164,12 +83,11 @@ test('test_viewer_z_slider_disabled_while_opening', async () => {
 // The slider shows the server's Z label (Pvue's z_label), "Z plane N" for an
 // index-only position.
 test('test_viewer_z_index_is_not_labelled_as_micrometres', async () => {
-	const {state, element, selectPlane, doOpen, context} = await viewer();
+	const {state, element, chooseZ, doOpen, context} = await viewer();
 	const planes = state.image.planes.map(plane => ({...plane, z_is_index: true}));
 	context.fetch = async () => ({ok: true, json: async () => openAnswer(planes)});
 	await doOpen({epoch: state.epoch, options: {path: 'stack.zyp'}});
-	element('plane').value = '0';
-	selectPlane();
+	chooseZ(2);
 	assert.equal(element('z-position').textContent, 'Z plane 10');
 	assert.equal(element('z-slider').attributes['aria-valuetext'], 'Z plane 10');
 });
@@ -317,11 +235,6 @@ test('test_viewer_analyse_tables_time_each_phase', async () => {
 });
 
 // A localStorage stand-in holding `items`.
-function storage(items = {}) {
-	return {items, getItem(key) { return key in this.items ? this.items[key] : null; },
-		setItem(key, value) { this.items[key] = String(value); }, removeItem(key) { delete this.items[key]; }};
-}
-
 const rememberedOptions = {path: 'svs/a.svs', backend: '0', threads: '2'};
 // The cache fields an open sends with the default settings and the native reader.
 const defaultCacheFields = {tbf_mib: '32', pbf_mib: '0', topology: '0'};
@@ -434,9 +347,8 @@ test('test_viewer_forgets_remembered_image_that_fails', async () => {
 
 test('test_viewer_analyse_reload_preserves_view_and_plane', async () => {
 	const {state, element, doOpen, matchingPlane, context} = await viewer();
-	element('plane').value = '3';
 	Object.assign(state, {x: 300, y: 400, mpp: 0.5});
-	state.plane = state.image.planes[3];
+	state.plane = state.views[3];
 	const planes = [
 		{index: 0, channel: 'DAB', z: 0, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
 		{index: 1, channel: 'G', z: 2, mpp: 1, x: 0, y: 0, width: 1000, height: 1000},
@@ -445,7 +357,8 @@ test('test_viewer_analyse_reload_preserves_view_and_plane', async () => {
 	assert.equal(matchingPlane(planes, {channel: 'R', z: 2}), null);
 	context.fetch = async () => ({ok: true, json: async () => openAnswer(planes)});
 	await doOpen({epoch: state.epoch, options: {path: 'slide.dcm'}, reload: true});
-	assert.equal(Number(element('plane').value), 1);
+	assert.equal(state.plane.index, 1);
+	assert.equal(state.channels[Number(element('channel').value)].label, 'G');
 	assert.equal(state.plane.channel, 'G');
 	assert.deepEqual([state.x, state.y, state.mpp], [300, 400, 0.5]);
 	assert.equal(state.openOptions.path, 'slide.dcm');
@@ -584,31 +497,28 @@ test('test_viewer_halo_field_clamped_to_server_limit', async () => {
 });
 
 test('test_viewer_colour_composite_is_listed_first_and_selected', async () => {
-	const {state, element, context, doOpen, viewRequest} = await viewer();
+	const {state, element, context, doOpen, viewRequest, chooseChannel} = await viewer();
 	context.fetch = async () => ({ok: true, json: async () => openAnswer(state.image.planes, [3])});
 	await doOpen({epoch: state.epoch, options: {path: 'a.ptf'}});
-	assert.equal(element('plane').value, 'display:3');
-	assert.equal(element('plane').children[0].textContent, 'Colour (R, G, B) · Z 2 µm');
+	assert.equal(element('channel').value, '0');
+	assert.equal(element('channel').children[0].textContent, 'Colour (R, G, B)');
 	assert.equal(state.plane.display, true);
 	assert.equal(viewRequest().display, true);
 	assert.equal(viewRequest().plane, 3);
 	assert.equal(state.pendingOverview.display, true);
 	assert.equal(element('z-control').hidden, true);
-	element('plane').value = '1';
-	element('plane').listeners.change();
+	chooseChannel('DAPI');
 	assert.equal(viewRequest().display, false);
 });
 
 test('test_viewer_worker_open_does_not_change_the_chosen_plane', async () => {
-	const {state, element, context, doOpen} = await viewer(true, {globals: capable, client: true});
+	const {state, context, doOpen, chooseChannel} = await viewer(true, {globals: capable, client: true});
 	context.fetch = async () => ({ok: true, json: async () => openAnswer(state.image.planes, [3])});
 	await doOpen({epoch: state.epoch, options: {path: 'a.ptf'}});
-	element('plane').value = '1';
-	element('plane').listeners.change();
+	chooseChannel('DAPI');
 	const epoch = state.epoch;
 	vm.runInContext('client.message({type: "opened", generation: state.generation, composites: [{reference: 3}]})',
 		context);
-	assert.equal(element('plane').value, '1');
 	assert.equal(state.plane.channel, 'DAPI');
 	assert.equal(state.epoch, epoch);
 });
@@ -1112,12 +1022,6 @@ test('test_viewer_replay_moves_to_each_recorded_view_and_back', async () => {
 	assert.equal(element('report-text').textContent, 'Replay text');
 });
 
-function renderResponse(incomplete = false) {
-	const headers = {'X-Pyra-Width': '1', 'X-Pyra-Height': '1', 'X-Pyra-Render-Ms': '1',
-		'X-Pyra-Incomplete': incomplete ? '1' : '0'};
-	return {ok: true, headers: {get: name => headers[name]}, arrayBuffer: async () => new Uint8Array(4).buffer};
-}
-
 test('test_viewer_http_colour_overview_and_exact_retry_after_incomplete_halo', async () => {
 	const calls = [];
 	const responses = {'/api/render': url => {
@@ -1191,9 +1095,9 @@ test('test_viewer_keeps_recording_across_incompatible_slide_and_replays_on_retur
 	assert.equal(checked[0].text, checked[1].text);
 
 	element('replay').listeners.click();
-	assert.equal(element('plane').disabled, true);
+	assert.equal(element('channel').disabled, true);
 	const epoch = state.epoch;
-	element('plane').listeners.change();
+	element('channel').listeners.change();
 	requestOpen();
 	assert.equal(state.epoch, epoch);
 	assert.equal(state.opening, false);

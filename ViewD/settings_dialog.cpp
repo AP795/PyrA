@@ -76,7 +76,8 @@ SettingsDialog::SettingsDialog ( const pyra_context_options &options, bool slide
 
 SettingsChoice SettingsDialog::choice () const
 {
-	auto choice = SettingsChoice{ options_ };
+	auto choice = SettingsChoice{};
+	choice.options = options_;
 	const auto caches = cache_fields_.choice();
 	choice.options.compressed_cache_bytes = uint64_t( caches.tbf_mib ) * kBytesPerMiB;
 	choice.options.decoded_cache_bytes = uint64_t( caches.pbf_mib ) * kBytesPerMiB;

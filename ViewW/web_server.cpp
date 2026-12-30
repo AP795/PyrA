@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "pvue/cache_text.h"
+#include "pvue/contrast.h"
 #include "pvue/pvue_cache.h"
 #include "pvue/settings.h"
 #include "pvue/synthetic_codecs.h"
@@ -13,6 +14,7 @@
 #include "web_server.h"
 #include "web_analyse.h"
 #include "web_recording.h"
+#include "web_view_tools.h"
 #include "web_assets.h"
 
 #include <httplib.h>
@@ -83,17 +85,6 @@ void fail ( httplib::Response &response, int status, const std::string &message 
 {
 	response.status = status;
 	json( response, "{\"error\":" + json_string( message ) + "}" );
-}
-
-
-double parameter ( const httplib::Request &request, const char *name )
-{
-	const auto value = request.get_param_value( name );
-	auto number = 0.0;
-	const auto parsed = std::from_chars( value.data(), value.data() + value.size(), number );
-	if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite( number ))
-		throw std::invalid_argument( std::format( "Invalid parameter: {}", name ) );
-	return number;
 }
 
 
@@ -179,7 +170,7 @@ struct Slide {
 	std::vector<pyra_plane_info> planes_;
 	std::vector<pvue::PlaneDesc> display_planes_;
 	bool gallery_ = false;
-	pvue::Frame frame_;					// render scratch (pvue::render_plane), guarded by the session's mutex
+	HeldView view_;						// the last view rendered, guarded by the session's mutex
 	std::string geometry_;				// pyra_get_geometry blob, made on first request
 // Raw tiles sent for this slide and their bytes, guarded by the session's mutex.
 	uint64_t tiles_served_ = 0;
@@ -202,10 +193,27 @@ struct Slide {
 struct BrowserSession {
 	std::string id_;					// the pyra_sid cookie value
 	std::string token_;
-	std::mutex mutex_;					// the slide: open/render refuse when busy, tiles wait
+	std::mutex mutex_;					// the slide; short uses (tiles, pixels, resets) wait for it
+	std::atomic<bool> rendering_ = false;	// an open or a render runs: another is refused (RenderClaim)
 	std::unique_ptr<Slide> slide_;
 	uint64_t generation_ = 0;			// of slide_; unique across sessions
 	Clock::time_point last_use_;		// guarded by the registry's mutex
+};
+
+
+// The session's one open or render at a time. A second is refused at once, while
+// both wait for a short use of the slide: reading a pixel never fails a render.
+class RenderClaim {
+public:
+	explicit RenderClaim ( BrowserSession &session ) : session_( session ), held_( !session.rendering_.exchange( true ) ) {}
+	~RenderClaim () { if (held_) session_.rendering_ = false; }
+	RenderClaim ( const RenderClaim & ) = delete;
+	RenderClaim &operator= ( const RenderClaim & ) = delete;
+	bool held () const { return held_; }
+
+private:
+	BrowserSession &session_;
+	bool held_ = false;
 };
 
 
@@ -376,6 +384,9 @@ public:
 		http_.Get( "/viewer_replay.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::replay_js.data(), assets::replay_js.size(), "text/javascript; charset=utf-8" );
 		} );
+		http_.Get( "/viewer_tools.js", [] ( const auto &, auto &response ) {
+			response.set_content( assets::tools_js.data(), assets::tools_js.size(), "text/javascript; charset=utf-8" );
+		} );
 		http_.Get( "/pvue_view.js", [] ( const auto &, auto &response ) {
 			response.set_content( assets::pvue_js.data(), assets::pvue_js.size(), "text/javascript; charset=utf-8" );
 		} );
@@ -441,6 +452,22 @@ public:
 			geometry( request, response, session ); } ) );
 		http_.Get( "/api/raw-tile", api( Access::Read, [this] ( const Request &request, Response &response, BrowserSession &session ) {
 			raw_tile( request, response, session ); } ) );
+		http_.Get( "/api/label", api( Access::Read, [] ( const Request &request, Response &response, BrowserSession &session ) {
+			const auto lock = std::scoped_lock( session.mutex_ );
+			if (const auto *slide = current_slide( request, response, session ))
+				label_response( slide->wsi_, response );
+		} ) );
+		http_.Get( "/api/pixel", api( Access::Read, [] ( const Request &request, Response &response, BrowserSession &session ) {
+			const auto lock = std::scoped_lock( session.mutex_ );
+			if (const auto *slide = current_slide( request, response, session ))
+				json( response, pixel_json( slide->view_, plane_parameter( request, *slide ), display_parameter( request ), request ) );
+		} ) );
+		http_.Get( "/api/contrast", api( Access::Read, [] ( const Request &request, Response &response, BrowserSession &session ) {
+			const auto lock = std::scoped_lock( session.mutex_ );
+			if (const auto *slide = current_slide( request, response, session ))
+				json( response, auto_contrast_json( slide->view_, plane_parameter( request, *slide ),
+					display_parameter( request ), request ) );
+		} ) );
 		http_.Post( "/api/generate", api( Access::Write, [this] ( const Request &request, Response &response, BrowserSession & ) {
 			generate( request, response ); } ) );
 		http_.Get( "/api/generate", api( Access::Read, [this] ( const Request &, Response &response, BrowserSession & ) {
@@ -625,11 +652,11 @@ public:
 		json( response, "{\"root\":" + json_string( utf8( root() ) ) +
 			",\"initial_image\":" + json_string( options_.initial_image ) +
 			std::format( ",\"icc\":{}", pvue::kIccSupported ) +
-			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"cache_max_mib\":{},\"render_delay_ms\":{},\"colour_channel\":{},\"nav\":{},\"settings\":{},\"local\":{},\"remote_write\":{} }}",
+			std::format( ",\"max_edge\":{},\"overview_edge\":{},\"openslide\":{},\"tbf_mib\":{},\"pbf_mib\":{},\"threads\":{},\"synthetic\":{},\"analyse\":{},\"client\":{},\"client_tbf_mib\":{},\"client_pbf_mib\":{},\"client_cache_max_mib\":{},\"server_pbf_mib\":{},\"view_halo\":{},\"view_halo_max\":{},\"cache_max_mib\":{},\"render_delay_ms\":{},\"colour_channel\":{},\"nav\":{},\"settings\":{},\"contrast\":{},\"local\":{},\"remote_write\":{} }}",
 				kMaxRenderEdge, kOverviewEdge, backend.available != 0, defaults.compressed_cache_bytes / kBytesPerMiB,
 				defaults.decoded_cache_bytes / kBytesPerMiB, defaults.decode_threads, synthetic_json(), analyser_.capabilities_json(),
 				PYRA_WEB_WITH_CLIENT != 0, kClientCacheMiB, kClientCacheMiB, kClientCacheMaxMiB, kServerDecodedCacheMiB, options_.view_halo_percent, kViewHaloMaxPercent,
-				kCacheMaxMiB, kRenderDelayMs, json_string( kColourChannel ), pvue::nav_limits_json(), pvue::settings_json(), local( request ),
+				kCacheMaxMiB, kRenderDelayMs, json_string( kColourChannel ), pvue::nav_limits_json(), pvue::settings_json(), pvue::contrast_json(), local( request ),
 				may_write( request ) ) );
 	}
 
@@ -751,8 +778,9 @@ public:
 	}
 
 	void open ( const httplib::Request &request, httplib::Response &response, BrowserSession &session ) {
-		auto lock = std::unique_lock( session.mutex_, std::try_to_lock );
-		if (!lock.owns_lock()) { fail( response, 409, "Renderer busy; try opening again" ); return; }
+		const auto claim = RenderClaim( session );
+		if (!claim.held()) { fail( response, 409, "Renderer busy; try opening again" ); return; }
+		const auto lock = std::scoped_lock( session.mutex_ );
 		const auto relative = request.get_param_value( "path" );
 		if (relative.empty()) throw std::invalid_argument( "Choose an image" );
 		const auto path = resolve( relative );
@@ -830,18 +858,36 @@ public:
 	}
 
 	// The plane list both viewers show (pvue::view_entries), for /api/open:
-	// "views":[{"key","plane","display","channel","z","z_is_index","label","z_label","icc_available"}]
+	// "views":[{"key","plane","display","channel","z","z_is_index","z_label","icc_available",
+	// "contrast":{"steps","percent"},"channel_index","in_channel":[…]}] (pvue::ContrastScale),
 	// with the colour composites first, and "preferred_view", the key a first open selects.
+	// "channels":[{"label","views":[…]}] lists each channel's entries by ascending Z;
+	// "in_channel" is the entry to show in each of them (pvue::entry_in_channel).
 	static std::string views_json ( const Slide &slide, uint32_t default_plane ) {
 		const auto list = pvue::view_entries( slide.display_planes_, slide.gallery_, default_plane );
+		const auto index_list = [] ( std::size_t count, const auto &at ) {
+			auto text = std::string( "[" );
+			for (auto i = std::size_t{ 0 }; i < count; ++i) text += std::format( "{}{}", i ? "," : "", at( i ) );
+			return text + ']';
+		};
 		auto text = std::string( "\"views\":[" );
-		for (const auto &entry : list.entries) {
-			if (&entry != &list.entries.front()) text += ',';
+		for (auto i = std::size_t{ 0 }; i < list.entries.size(); ++i) {
+			const auto &entry = list.entries[i];
+			if (i) text += ',';
 			text += "{\"key\":" + json_string( entry.key ) + std::format( ",\"plane\":{},\"display\":{},\"z\":{},\"z_is_index\":{}",
 				entry.reference, entry.display, entry.z, entry.z_is_index ) + ",\"channel\":" + json_string( entry.channel ) +
-				std::format( ",\"icc_available\":{}", entry.icc_available ) +
-				",\"label\":" + json_string( entry.label ) + ",\"z_label\":" +
-				json_string( pvue::z_label( entry.z, entry.z_is_index ) ) + '}';
+				std::format( ",\"icc_available\":{},\"contrast\":{{\"steps\":{},\"percent\":{}}}", entry.icc_available,
+					entry.contrast.steps, entry.contrast.percent ) +
+				",\"z_label\":" + json_string( pvue::z_label( entry.z, entry.z_is_index ) ) +
+				std::format( ",\"channel_index\":{},\"in_channel\":", entry.channel_index ) +
+				index_list( list.channels.size(), [&] ( std::size_t channel ) {
+					return pvue::entry_in_channel( list, i, channel ); } ) + '}';
+		}
+		text += "],\"channels\":[";
+		for (const auto &channel : list.channels) {
+			if (&channel != &list.channels.front()) text += ',';
+			text += "{\"label\":" + json_string( channel.label ) + ",\"views\":" +
+				index_list( channel.entries.size(), [&channel] ( std::size_t i ) { return channel.entries[i]; } ) + '}';
 		}
 		return text + "],\"preferred_view\":" + json_string( list.entries.at( list.preferred ).key );
 	}
@@ -919,30 +965,37 @@ public:
 		json( response, std::format( "{{\"freed\":{}}}", freed ) );
 	}
 
+	static uint32_t plane_parameter ( const httplib::Request &request, const Slide &slide ) {
+		return uint32_t( integer( request, "plane", slide.planes_.size() - 1 ) );
+	}
+
+	static bool display_parameter ( const httplib::Request &request ) {
+		const auto display = request.get_param_value( "display" );
+		return display == "true" || display == "1";
+	}
+
+	// A view (x, y, width, height, mpp) or the overview (overview=1) of a plane
+	// (display=1: its colour composite), under low, high and gamma. The view keeps
+	// its samples: with recolour=1, a request for the very view held is coloured
+	// again from them instead of rendered.
 	void render ( const httplib::Request &request, httplib::Response &response, BrowserSession &session ) {
-		auto lock = std::unique_lock( session.mutex_, std::try_to_lock );
-		if (!lock.owns_lock()) { fail( response, 409, "Renderer busy" ); return; }
+		const auto claim = RenderClaim( session );
+		if (!claim.held()) { fail( response, 409, "Renderer busy" ); return; }
+		const auto lock = std::scoped_lock( session.mutex_ );
 		if (!session.slide_) { fail( response, 409, "Open an image first" ); return; }
 		if (integer( request, "generation", UINT64_MAX ) != session.generation_) {
 			fail( response, 409, "Image changed; discard the old view request" ); return;
 		}
 		auto &slide = *session.slide_;
-		const auto plane_index = uint32_t( integer( request, "plane", slide.planes_.size() - 1 ) );
-		const auto &plane = slide.planes_[plane_index];
-		auto native = pyra_image_request{ sizeof( pyra_image_request ), plane_index, {}, 0 };
-		if (request.get_param_value( "overview" ) == "1") {
-			native.rectangle = plane.bounds;
-			native.mpp = pvue::overview_view( { plane.bounds.x_um, plane.bounds.y_um, plane.bounds.width_um,
-				plane.bounds.height_um, 0 } ).mpp;
-		} else {
-			native.rectangle = { parameter( request, "x" ), parameter( request, "y" ),
-				parameter( request, "width" ), parameter( request, "height" ) };
-			native.mpp = parameter( request, "mpp" );
-		}
-		const auto &rect = native.rectangle;
-		if (native.mpp <= 0 || rect.width_um <= 0 || rect.height_um <= 0 ||
-			!std::isfinite( rect.x_um + rect.width_um ) || !std::isfinite( rect.y_um + rect.height_um ))
-			throw std::invalid_argument( "Invalid view or raster exceeds the viewer limit" );
+		const auto plane_index = plane_parameter( request, slide );
+		const auto &bounds = slide.planes_[plane_index].bounds;
+		const auto overview = request.get_param_value( "overview" ) == "1";
+		const auto view = overview
+			? pvue::overview_view( { bounds.x_um, bounds.y_um, bounds.width_um, bounds.height_um, 0 } )
+			: view_parameters( request );
+		const auto contrast = contrast_parameters( request );
+		const auto native = pyra_image_request{ sizeof( pyra_image_request ), plane_index,
+			{ view.x_um, view.y_um, view.width_um, view.height_um }, view.mpp };
 		auto layout = pyra_image_layout{};
 		layout.struct_size = sizeof( layout );
 		auto error = pyra_error{};
@@ -950,20 +1003,30 @@ public:
 			throw std::invalid_argument( error.message );
 		if (layout.width > kMaxRenderEdge || layout.height > kMaxRenderEdge)
 			throw std::invalid_argument( "Raster exceeds the viewer limit" );
-		const auto display = request.get_param_value( "display" );
-		const auto composite = display == "true" || display == "1";
+		const auto composite = display_parameter( request );
 		const auto recipe = composite ? pvue::display_recipe( slide.display_planes_, slide.gallery_, plane_index )
 			: pvue::DisplayRecipe{ pvue::DisplayKind::None, { plane_index } };
 		if (composite && !recipe.composite())
 			throw std::invalid_argument( "The requested plane has no RGB composite" );
-// Keep one-plane scratch with the session. A composite's larger buffers live for this request.
-		auto colour_frame = pvue::Frame{};
-		auto &pixels = composite ? colour_frame : slide.frame_;
-		const auto view = pvue::ViewRect{ rect.x_um, rect.y_um, rect.width_um, rect.height_um, native.mpp };
+// The overview's buffers live for this request, so that the view keeps its own.
+		auto overview_view = HeldView{};
+		auto &held = overview ? overview_view : slide.view_;
+		auto &pixels = held.frame;
+		const auto icc = request.get_param_value( "icc" ) == "1";
 		auto reason = std::string{};
 		const auto start = Clock::now();
-		const auto status = pvue::render_display( slide.wsi_, recipe, view, &pixels, &reason,
-			request.get_param_value( "icc" ) == "1" );
+		auto status = pyra_status( PYRA_OK );
+		if (request.get_param_value( "recolour" ) != "1" || !held.same( plane_index, composite, icc, view ) ||
+			!pixels.content.complete || !pvue::recolour_frame( &pixels, contrast ))
+		{
+			held.held = false;
+			status = pvue::render_display( slide.wsi_, recipe, view, &pixels, &reason, icc, contrast );
+			held.plane = plane_index;
+			held.composite = composite;
+			held.icc = icc;
+			held.view = view;
+			held.held = status == PYRA_OK || status == PYRA_INCOMPLETE;
+		}
 		const auto elapsed = std::chrono::duration<double, std::milli>( Clock::now() - start ).count();
 		if (status != PYRA_OK && status != PYRA_INCOMPLETE) { fail( response, 400, reason ); return; }
 		if (auto level = pvue::LevelUse{}; pvue::level_use( slide.wsi_, -1, &level ) && level.level >= 0)

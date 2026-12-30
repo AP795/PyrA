@@ -179,6 +179,67 @@ test('test_pvue_worker_server_frame_bitmap', async () => {
 	assert.equal(webgl.uploads[0].buffer, module.HEAPU8.buffer);
 });
 
+// A client module that records its calls and holds samples once it has rendered.
+function toolsModule() {
+	const calls = [];
+	const HEAPF64 = new Float64Array(8);
+	HEAPF64.set([0.25, 0.5], 2);
+	return {calls, module: {...frameModule(), HEAPF64, UTF8ToString: at => at === 5 ? 'x 1, y 2 · 7' : '',
+		_pvue_client_target: (...args) => { calls.push(['target', ...args]); },
+		_pvue_client_render: () => { calls.push(['render']); return 0; },
+		_pvue_client_recolour: () => { calls.push(['recolour']); return 1; },
+		_pvue_client_auto: () => 16, _pvue_client_pixel_text: () => 5}};
+}
+
+test('test_pvue_worker_recolours_only_the_held_view', async () => {
+	const {calls, module} = toolsModule();
+	const {messages, send, open} = worker(async () => byteResponse(1), module);
+	open(view.generation);
+	const contrast = {low: 0.1, high: 0.9, gamma: 2};
+	const ask = async request => { calls.length = 0; send({type: 'render', request}); await settle(); return calls.map(call => call[0]); };
+	assert.deepEqual(await ask({...view, id: 1, contrast, recolour: true}), ['target', 'render']);
+	assert.deepEqual(calls[0], ['target', 0, 0.1, 0.9, 2]);
+	assert.deepEqual(await ask({...view, id: 2, recolour: true}), ['target', 'recolour']);
+	assert.deepEqual(calls[0], ['target', 0, 0, 1, 1]);
+// The same view without the flag is a render (a replay times it), another view too.
+	assert.deepEqual(await ask({...view, id: 3, contrast}), ['target', 'render']);
+	assert.deepEqual(await ask({...view, id: 4, x: view.x + 1, contrast, recolour: true}), ['target', 'render']);
+	assert.deepEqual(await ask({...view, id: 5, lane: 'overview', contrast, recolour: true}), ['target', 'render']);
+	assert.deepEqual(calls[0], ['target', 1, 0.1, 0.9, 2]);
+	assert.deepEqual(frames(messages).map(frame => frame.complete), [true, true, true, true, true]);
+});
+
+test('test_pvue_worker_answers_auto_and_pixel_from_held_view', async () => {
+	const {messages, send, open} = worker(async () => byteResponse(1), toolsModule().module);
+	open(view.generation);
+	const answer = task => { send({request: view, id: 9, x: 1, y: 2, ...task}); return messages.at(-1); };
+	await settle();
+	assert.equal(answer({type: 'pixel'}).text, '');
+	assert.equal(answer({type: 'auto'}).contrast, null);
+	send({type: 'render', request: {...view, id: 1}});
+	await settle();
+	assert.equal(answer({type: 'pixel'}).text, 'x 1, y 2 · 7');
+	assert.equal(answer({type: 'pixel', request: {...view, plane: 3}}).text, '');
+	const found = answer({type: 'auto', request: {...view, contrast: {low: 0, high: 1, gamma: 2}}});
+	assert.deepEqual({...found.contrast}, {low: 0.25, high: 0.5, gamma: 2});
+	assert.equal(found.id, 9);
+});
+
+test('test_pvue_worker_server_frame_carries_contrast', async () => {
+	const asked = [];
+	const {send, open} = worker(async url => {
+		if (url.startsWith('/render')) asked.push(new URLSearchParams(url.split('?')[1]));
+		return byteResponse(1, {'X-Pyra-Encoding': 'htj2k', 'X-Pyra-Width': '2', 'X-Pyra-Height': '2'});
+	}, frameModule());
+	open(view.generation);
+	send({type: 'server', request: {...view, id: 1}});
+	await settle();
+	send({type: 'server', request: {...view, id: 2, contrast: {low: 0.1, high: 0.9, gamma: 2}, recolour: true}});
+	await settle();
+	assert.deepEqual(asked.map(params => ['low', 'high', 'gamma', 'recolour'].map(name => params.get(name))),
+		[[null, null, null, null], ['0.1', '0.9', '2', '1']]);
+});
+
 function byteResponse(byte, headers = {}) {
 	return {ok: true, headers: {get: name => headers[name] ?? null},
 		arrayBuffer: async () => Uint8Array.of(byte).buffer};
@@ -377,6 +438,43 @@ test('test_pvue_settings_vectors', () => {
 		const apply = rules.apply(choice(0), choice(3), input[6] !== 0, input[7] !== 0, input[8] !== 0);
 		assert.deepEqual([apply.reopen, apply.resetCompressed, apply.resetDecoded], output.map(v => v !== 0), line);
 	}
+});
+
+// contrast_json()'s bounds, as a server sends them.
+const kContrastLimits = {gamma_steps: 70, gamma_scale: 100, gamma_stops: [0.45, 1, 1 / 0.45], gamma_stick_steps: 4,
+	overview_delay_ms: 250};
+
+test('test_pvue_contrast_vectors', () => {
+	const {Pvue} = pvue();
+	const rules = Pvue.contrastRules(kContrastLimits);
+	for (const {line, input, output} of vectors('contrast.txt', 'step'))
+		assert.equal(rules.step(input[0], input[1]), output[0], line);
+	for (const [kind, move] of [['low', rules.withLow], ['high', rules.withHigh]])
+		for (const {line, input: [low, high, steps, to], output} of vectors('contrast.txt', kind)) {
+			const moved = move({low: low / steps, high: high / steps, gamma: 1}, to, steps);
+			assert.deepEqual([rules.step(moved.low, steps), rules.step(moved.high, steps)], output, line);
+		}
+	for (const kind of ['gamma', 'gamma_drag'])
+		for (const {line, input, output} of vectors('contrast.txt', kind))
+			assert.ok(near(rules.withGamma(rules.neutral(), input[0], kind === 'gamma_drag').gamma, output[0]), line);
+	for (const {line, input, output} of vectors('contrast.txt', 'gamma_step'))
+		assert.equal(rules.gammaStep(input[0]), output[0], line);
+	for (const {line, input, result} of vectors('contrast.txt', 'value_text'))
+		assert.equal(rules.text(input[0], {steps: input[1], percent: input[2] !== 0}), result, line);
+	for (const {line, input, result} of vectors('contrast.txt', 'gamma_text'))
+		assert.equal(rules.gammaText(input[0]), result, line);
+});
+
+// A frame of one contrast does not serve a view of another; no contrast is the
+// default one.
+test('test_pvue_contrast_makes_another_frame', () => {
+	const {Pvue} = pvue();
+	const frame = {complete: true, request: {...view, halo: 0}};
+	assert.equal(Pvue.needsRender(frame, null, {...view, contrast: {low: 0, high: 1, gamma: 1}}, 0), false);
+	assert.equal(Pvue.needsRender(frame, null, {...view, contrast: {low: 0.1, high: 1, gamma: 1}}, 0), true);
+	assert.equal(Pvue.needsRender({complete: true, request: {...view, halo: 0, contrast: {low: 0.1, high: 1, gamma: 1}}}, null,
+		view, 0),
+		true);
 });
 
 const stat = word => word === '-' ? null : Number(word);
@@ -597,6 +695,40 @@ test('test_pvue_client_cache_usage_round_trip', () => {
 	client.message({type: 'cache', generation: 3, compressed: {bytes: 9, cap: 9}});
 	assert.equal(usages.length, 1);
 	assert.equal(usages[0].compressed.cap, 2);
+});
+
+test('test_pvue_client_tools_answer_by_id_and_end_with_the_slide', async () => {
+	const {Pvue, workers} = pvue();
+	const client = new Pvue.PvueClient({workerUrl: 'w.js'});
+	assert.equal(await client.pixelText(view, 1, 2), '');
+	client.open(4);
+	client.message({type: 'opened', generation: 4, composites: []});
+	const first = client.pixelText(view, 1, 2);
+	const second = client.autoContrast(view);
+	const [pixel, auto] = workers[0].posted.slice(-2);
+	client.message({type: 'auto', generation: 4, id: auto.id, contrast: {low: 0, high: 0.5, gamma: 1}});
+	client.message({type: 'pixel', generation: 4, id: pixel.id, text: 'x 1'});
+	assert.equal(await first, 'x 1');
+	assert.equal((await second).high, 0.5);
+	const abandoned = [client.pixelText(view, 1, 2), client.autoContrast(view)];
+	client.open(5);
+	assert.deepEqual(await Promise.all(abandoned), ['', null]);
+});
+
+test('test_pvue_recolour_request_needs_only_another_contrast', () => {
+	const {Pvue} = pvue();
+	const contrast = {low: 0.1, high: 0.9, gamma: 1};
+	const frame = {complete: true, request: {...view, halo: 0, viewId: 3, id: 8}};
+	const request = Pvue.recolourRequest(frame, {...view, contrast}, 0);
+	assert.equal(request.recolour, true);
+	assert.deepEqual(request.contrast, contrast);
+	assert.equal(request.id, undefined);
+	assert.equal(Pvue.recolourRequest(frame, view, 0), null);
+	assert.equal(Pvue.recolourRequest(frame, {...view, contrast, plane: 5}, 0), null);
+	assert.equal(Pvue.recolourRequest(frame, {...view, contrast, icc: true}, 0), null);
+	assert.equal(Pvue.recolourRequest(frame, {...view, contrast, x: view.x + 1e6}, 0), null);
+	assert.equal(Pvue.recolourRequest({...frame, complete: false}, {...view, contrast}, 0), null);
+	assert.equal(Pvue.recolourRequest(null, {...view, contrast}, 0), null);
 });
 
 // SlideReport: the same cases as tests/slide_report_test.cpp; the reference

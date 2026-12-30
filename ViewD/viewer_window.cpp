@@ -5,7 +5,9 @@
 #include "viewer_window.h"
 
 #include "cache_usage_widget.h"
+#include "contrast_widget.h"
 #include "generate_wsi_dialog.h"
+#include "label_widget.h"
 #include "minimap.h"
 #include "open_wsi_dialog.h"
 #include "pvue/settings.h"
@@ -55,6 +57,7 @@
 #include <cmath>
 #include <exception>
 #include <iostream>
+#include <numeric>
 
 namespace pyra::test {
 
@@ -79,6 +82,7 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	resize( 1180, 820 );
 	viewport_ = new Viewport( this );
 	setCentralWidget( viewport_ );
+	setAcceptDrops( true );
 	auto *toolbar = addToolBar( tr( "Viewer and performance" ) );
 	toolbar->setMovable( false );
 	open_ = toolbar->addAction( tr( "Open WSI" ) );
@@ -108,13 +112,16 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	fit_ = toolbar->addAction( tr( "Fit" ) );
 	native_ = toolbar->addAction( tr( "1:1" ) );
 	toolbar->addSeparator();
-	planes_ = new QComboBox( toolbar );
-	planes_->setAccessibleName( tr( "Channel and focal plane" ) );
-	planes_->setToolTip( tr( "Channel, focal-plane Z, and available pyramid levels" ) );
+// Channels only, and only when there is a choice; the Z slider is by the minimap.
+	channels_ = new QComboBox( toolbar );
+	channels_->setObjectName( QStringLiteral( "channel" ) );
+	channels_->setAccessibleName( tr( "Channel" ) );
+	channels_->setToolTip( tr( "Channel shown; the focus and the view stay" ) );
 // Resized to each slide's labels; the default fixes the width at first show, when
 // the list is still empty, and elides every label.
-	planes_->setSizeAdjustPolicy( QComboBox::AdjustToContents );
-	toolbar->addWidget( planes_ );
+	channels_->setSizeAdjustPolicy( QComboBox::AdjustToContents );
+	channels_action_ = toolbar->addWidget( channels_ );
+	channels_action_->setVisible( false );
 	halo_ = new QSpinBox( toolbar );
 	halo_->setObjectName( QStringLiteral( "viewHalo" ) );
 	halo_->setRange( 0, kViewHaloMaxPercent );
@@ -166,8 +173,11 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	navigator_layout->addWidget( minimap_, 1 );
 	navigator_layout->addWidget( z_control_ );
 	cache_usage_ = new CacheUsageWidget( minimap_panel );
+	contrast_ = new ContrastWidget( minimap_panel );
 	minimap_layout->addLayout( navigator_layout, 1 );
 	minimap_layout->addWidget( cache_usage_ );
+	minimap_layout->addWidget( contrast_ );
+	label_ = new LabelWidget( splitter );
 	metadata_ = new QPlainTextEdit( splitter );
 	report_ = new QPlainTextEdit( splitter );
 	metadata_->setReadOnly( true );
@@ -179,8 +189,8 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 		"to replay the same recording. The recording is kept across slides and restarts; "
 		"Replay is available on any slide that holds the recorded views.\n"
 		"Replay retains current caches and excludes painting from render timing." ) );
-	splitter->setSizes( { fontMetrics().lineSpacing() * 14,
-		fontMetrics().lineSpacing() * 11, fontMetrics().lineSpacing() * 14 } );
+	const auto line = fontMetrics().lineSpacing();
+	splitter->setSizes( { line * 18, line * 8, line * 7, line * 10 } );
 	dock->setWidget( splitter );
 	addDockWidget( Qt::RightDockWidgetArea, dock );
 	resizeDocks( { dock }, { fontMetrics().averageCharWidth() * 42 }, Qt::Horizontal );
@@ -193,6 +203,8 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	statusBar()->addPermanentWidget( busy_ );
 	debounce_.setSingleShot( true );
 	debounce_.setInterval( 0 );
+	overview_delay_.setSingleShot( true );
+	overview_delay_.setInterval( pyra::pvue::kContrastOverviewDelayMs );
 	worker_ = new QObject;
 	worker_->moveToThread( &thread_ );
 	connect( &thread_, &QThread::finished, worker_, &QObject::deleteLater );
@@ -200,7 +212,12 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	connect( &debounce_, &QTimer::timeout, this, &ViewerWindow::schedule_render );
 	connect( viewport_, &Viewport::pointer_moved, this, [this] ( QPointF metric ) {
 		position_readout_->setText( QString::fromStdString( pyra::pvue::position_text( metric.x(), metric.y() ) ) );
+		pointer_ = metric;
+		read_pixel();
 	} );
+	connect( &overview_delay_, &QTimer::timeout, this, &ViewerWindow::recolour_overview );
+	connect( contrast_, &ContrastWidget::contrast_changed, this, &ViewerWindow::contrast_changed );
+	connect( contrast_, &ContrastWidget::auto_requested, this, &ViewerWindow::auto_contrast );
 	connect( viewport_, &Viewport::view_changed, this, [this] {
 		update_readouts();
 		minimap_->set_view( viewport_->view_rect() );
@@ -222,17 +239,17 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	connect( generate_, &QAction::triggered, this, &ViewerWindow::generate_dialog );
 	connect( fit_, &QAction::triggered, viewport_, &Viewport::fit );
 	connect( native_, &QAction::triggered, viewport_, &Viewport::native_size );
-	connect( planes_, &QComboBox::currentIndexChanged, this, [this] ( int index ) {
-		const auto preserve = !z_planes_.empty() && index >= 0 && std::size_t( index ) < plane_info_.size() &&
-			plane_info_[z_planes_.front()].plane.channel == plane_info_[index].plane.channel;
-		select_plane( index, preserve );
+	connect( channels_, &QComboBox::currentIndexChanged, this, [this] ( int index ) {
+		if (focus_ >= 0 && index >= 0 && std::size_t( index ) < views_.channels.size())
+			select_plane( int( pyra::pvue::entry_in_channel( views_, std::size_t( focus_ ), std::size_t( index ) ) ), true );
 	} );
 	connect( z_slider_, &QSlider::valueChanged, this, [this] ( int value ) {
-		if (value >= 0 && std::size_t( value ) < z_planes_.size()) {
-			const auto index = z_planes_[value];
-			const auto blocker = QSignalBlocker( planes_ );
-			planes_->setCurrentIndex( index );
-			select_plane( index, true );
+		if (view_ < 0)
+			return;
+		const auto &stack = views_.channels[views_.entries[view_].channel_index].entries;
+		if (value >= 0 && std::size_t( value ) < stack.size()) {
+			focus_ = int( stack[value] );
+			select_plane( focus_, true );
 		}
 	} );
 // A new halo size applies at once: the shown image is re-rendered with it.
@@ -251,6 +268,10 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 	zoom_readout_->setObjectName( QStringLiteral( "zoomReadout" ) );
 	position_readout_ = new QLabel( this );
 	position_readout_->setObjectName( QStringLiteral( "positionReadout" ) );
+	pixel_readout_ = new QLabel( this );
+	pixel_readout_->setObjectName( QStringLiteral( "pixelReadout" ) );
+	pixel_readout_->setToolTip( QString::fromUtf8( pyra::pvue::view_text( pyra::pvue::ViewText::PixelHint ) ) );
+	statusBar()->addPermanentWidget( pixel_readout_ );
 	statusBar()->addPermanentWidget( position_readout_ );
 	statusBar()->addPermanentWidget( zoom_readout_ );
 	statusBar()->showMessage( tr( "Open a slide. Drag to pan; wheel to zoom; F to fit; 1 for native size." ) );
@@ -260,7 +281,7 @@ ViewerWindow::ViewerWindow ( const QString &image_directory )
 
 void ViewerWindow::update_readouts ()
 {
-	const auto index = planes_->currentIndex();
+	const auto index = view_;
 	if (index < 0 || std::size_t( index ) >= plane_info_.size()) {
 		zoom_readout_->clear();
 		return;
@@ -385,15 +406,16 @@ void ViewerWindow::update_controls ()
 {
 	settings_->setEnabled( !replaying_ && !closing_ );
 	const auto ready = !closing_ && !plane_info_.empty() && !opening_ && !replaying_ && !stopping_;
-	open_->setEnabled( !closing_ && !opening_ && !recording_ && !replaying_ && !stopping_ );
+	open_->setEnabled( can_open() );
 	generate_->setEnabled( !closing_ && !generating_ && !recording_ && !replaying_ && !stopping_ );
-	make_gallery_->setEnabled( !closing_ && !opening_ && !recording_ && !replaying_ && !stopping_ );
+	make_gallery_->setEnabled( can_open() );
 	fit_->setEnabled( ready );
 	native_->setEnabled( ready );
-	planes_->setEnabled( ready );
+	channels_->setEnabled( ready );
 	z_slider_->setEnabled( ready );
 	viewport_->setEnabled( ready );
 	minimap_->setEnabled( ready );
+	contrast_->setEnabled( ready );
 	record_->setEnabled( ready && !recording_ );
 	stop_->setEnabled( recording_ || replaying_ );
 	replay_->setEnabled( ready && !recording_ && recorded_count_ > 0 && recording_fits_ );
@@ -404,22 +426,16 @@ void ViewerWindow::update_controls ()
 
 void ViewerWindow::update_z_slider ( int index )
 {
-	z_planes_.clear();
-	const auto &selected = plane_info_[index].plane;
-	for (auto i = std::size_t{}; i < plane_info_.size(); ++i)
-		if (plane_info_[i].plane.channel == selected.channel)
-			z_planes_.push_back( int( i ) );
-	std::sort( z_planes_.begin(), z_planes_.end(), [this] ( int a, int b ) {
-		return plane_info_[a].plane.zlevel < plane_info_[b].plane.zlevel;
-	} );
+	const auto &entry = views_.entries[index];
+	const auto &stack = views_.channels[entry.channel_index].entries;
 	const auto blocker = QSignalBlocker( z_slider_ );
-	z_slider_->setRange( 0, int( z_planes_.size() ) - 1 );
-	z_slider_->setValue( int( std::find( z_planes_.begin(), z_planes_.end(), index ) - z_planes_.begin() ) );
-	const auto label = QString::fromStdString( pyra::pvue::z_label( selected.zlevel, plane_info_[index].z_is_index ) );
+	z_slider_->setRange( 0, int( stack.size() ) - 1 );
+	z_slider_->setValue( int( std::find( stack.begin(), stack.end(), std::size_t( index ) ) - stack.begin() ) );
+	const auto label = QString::fromStdString( pyra::pvue::z_label( entry.z, entry.z_is_index ) );
 	z_label_->setText( label );
 	z_slider_->setAccessibleDescription( label );
 	z_slider_->setToolTip( label );
-	z_control_->setVisible( z_planes_.size() > 1 );
+	z_control_->setVisible( stack.size() > 1 );
 }
 
 
@@ -432,19 +448,23 @@ void ViewerWindow::select_plane ( int index, bool preserve_view )
 	pending_.reset();
 	debounce_.stop();
 	const auto plane = plane_info_[index];
+	view_ = index;
 	update_z_slider( index );
 	displayed_request_.reset();
 	active_request_.reset();
 	latest_view_.reset();
+	shown_request_.reset();
 	halo_failure_.reset();
+	pixel_readout_->clear();
+	show_contrast_controls();
 	minimap_->set_plane( plane.bounds );
 	viewport_->set_plane( plane.bounds, plane.native_mpp, preserve_view );
 	overview_loading_ = true;
 	update_controls();
-	QMetaObject::invokeMethod( worker_, [this, plane, generation] {
+	QMetaObject::invokeMethod( worker_, [this, plane, generation, contrast = view_contrast()] {
 		if (generation != overview_generation_.load( std::memory_order_relaxed ))
 			return;
-		auto overview = evaluator_->overview( plane.plane );
+		auto overview = evaluator_->overview( plane.plane, contrast );
 		const auto usage = evaluator_->cache_usage();
 		QMetaObject::invokeMethod( this, [this, overview = std::move( overview ), generation, usage] () mutable {
 			if (generation != generation_)
@@ -459,6 +479,9 @@ void ViewerWindow::select_plane ( int index, bool preserve_view )
 			}
 			minimap_->set_overview( overview.image, overview.error );
 			viewport_->set_overview( overview.image );
+			overview_contrast_ = overview.contrast;
+			if (overview_contrast_ != view_contrast())
+				overview_delay_.start();
 			if (!overview.error.isEmpty()) {
 				qWarning().noquote() << "Minimap:" << overview.error;
 				metadata_->appendPlainText( tr( "Minimap: %1" ).arg( overview.error ) );
@@ -555,7 +578,7 @@ void ViewerWindow::open ( const QString &path, pyra_backend backend )
 void ViewerWindow::open ( const QString &path, const pyra_context_options &options, const ViewerRecording &saved,
 	bool keep_view )
 {
-	if (closing_ || opening_ || recording_ || replaying_ || stopping_)
+	if (!can_open())
 		return;
 	if (!saved.requests.empty())
 		saved_recording_ = saved;
@@ -573,7 +596,7 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 	update_controls();
 // The open slide closes when the new one opens: a failed open keeps it.
 	const auto open_ms = now_ms();
-	const auto kept_plane = keep_view ? planes_->currentIndex() : -1;
+	const auto kept_plane = keep_view ? view_ : -1;
 	QMetaObject::invokeMethod( worker_, [this, path, generation, options, saved = saved_recording_, open_ms, kept_plane] {
 		auto info = evaluator_->open( path, options );
 		auto restored = QString{};
@@ -602,14 +625,6 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 					smoke_finish( 1 );
 			} else {
 				metadata_->setPlainText( info.metadata );
-				{
-					const auto blocker = QSignalBlocker( planes_ );
-					planes_->clear();
-					for (const auto &plane : info.planes)
-						planes_->addItem( plane.label );
-					planes_->setCurrentIndex( kept_plane >= 0 && kept_plane < planes_->count() ? kept_plane
-						: info.default_plane_index );
-				}
 				reader_options_ = options;
 				saved_recording_ = {};
 				recorded_count_ = info.recorded;
@@ -634,8 +649,25 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 				qInfo().noquote() << path << ':' << message << fit;
 				last_loaded_image_ = QFileInfo( path ).absoluteFilePath();
 				plane_info_ = info.planes;
+				views_ = info.views;
+				focus_ = kept_plane >= 0 && std::size_t( kept_plane ) < plane_info_.size() ? kept_plane
+					: info.default_plane_index;
+				{
+					const auto blocker = QSignalBlocker( channels_ );
+					channels_->clear();
+					for (const auto &channel : views_.channels)
+						channels_->addItem( QString::fromStdString( channel.label ) );
+					channels_->setCurrentIndex( int( views_.entries[focus_].channel_index ) );
+				}
+				channels_action_->setVisible( views_.channels.size() > 1 );
+				if (kept_plane < 0)
+					contrasts_.clear();
+				pointer_.reset();
+				position_readout_->clear();
+				label_->set_label( {} );
+				label_wanted_ = true;
 				setWindowTitle( tr( "Pyra — %1 — %2" ).arg( info.backend, path ) );
-				select_plane( planes_->currentIndex(), kept_plane >= 0 );
+				select_plane( focus_, kept_plane >= 0 );
 			}
 			update_controls();
 		} );
@@ -647,7 +679,7 @@ void ViewerWindow::open ( const QString &path, const pyra_context_options &optio
 // renders it (kMaxRenderEdge caps the output on each axis).
 std::optional<RenderRequest> ViewerWindow::current_view () const
 {
-	const auto index = planes_->currentIndex();
+	const auto index = view_;
 	if (index < 0 || std::size_t( index ) >= plane_info_.size())
 		return std::nullopt;
 // The viewport's mpp is per device pixel; a view wider than the limit renders
@@ -741,7 +773,7 @@ void ViewerWindow::finish_report ( double t_ms, bool wait )
 void ViewerWindow::settings_dialog ()
 {
 	const auto slide_open = !plane_info_.empty() && !opening_ && !last_loaded_image_.isEmpty();
-	const auto plane_index = planes_->currentIndex();
+	const auto plane_index = view_;
 	const auto icc_available = slide_open && plane_index >= 0 && size_t( plane_index ) < plane_info_.size() &&
 		plane_info_[plane_index].icc_available;
 	auto dialog = SettingsDialog( reader_options_, slide_report_enabled_, slide_open, zoom_step(), this,
@@ -771,9 +803,9 @@ void ViewerWindow::settings_dialog ()
 	if (resized)
 		return;
 	if (icc_changed && slide_open)
-		select_plane( planes_->currentIndex(), true );
-	clear_caches( ( apply.reset_compressed ? PYRA_CACHE_COMPRESSED : 0u ) |
-		( apply.reset_decoded ? PYRA_CACHE_DECODED : 0u ) );
+		select_plane( view_, true );
+	clear_caches( ( apply.reset_compressed ? uint32_t( PYRA_CACHE_COMPRESSED ) : 0u ) |
+		( apply.reset_decoded ? uint32_t( PYRA_CACHE_DECODED ) : 0u ) );
 }
 
 
@@ -847,8 +879,8 @@ void ViewerWindow::dispatch_render ()
 	update_controls();
 	const auto generation = generation_;
 	statusBar()->showMessage( tr( "Rendering…%1" ).arg( recording_ ? tr( " recording" ) : QString{} ) );
-	QMetaObject::invokeMethod( worker_, [this, request, generation] {
-		auto frame = evaluator_->render( request );
+	QMetaObject::invokeMethod( worker_, [this, request, generation, contrast = view_contrast()] {
+		auto frame = evaluator_->render( request, true, contrast );
 		const auto count = evaluator_->recorded().size();
 		const auto usage = evaluator_->cache_usage();
 		QMetaObject::invokeMethod( this, [this, frame = std::move( frame ), count, generation, usage] {
@@ -873,6 +905,8 @@ void ViewerWindow::dispatch_render ()
 					!view_request_is_covered( frame.request, *latest_view_ );
 				if (!frame.image.isNull() && !keep_displayed) {
 					viewport_->set_frame( frame.image, frame.request.xywh );
+					shown_request_ = frame.request;
+					shown_contrast_ = frame.contrast;
 					if (!frame.incomplete && frame.error.isEmpty()) {
 						displayed_request_ = frame.request;
 						report_frame_pending_ = true;
@@ -888,9 +922,14 @@ void ViewerWindow::dispatch_render ()
 					report_->appendPlainText( frame.error );
 					statusBar()->showMessage( frame.error );
 					displayed_request_.reset();
+					shown_request_.reset();
 				}
 				if (frame.incomplete)
 					displayed_request_.reset();
+				recolour_view();
+				read_pixel();
+				if (label_wanted_)
+					load_label();
 				if (smoke_step_ >= 0) {
 					if (!frame.error.isEmpty() || frame.incomplete)
 						smoke_finish( 1 );
@@ -988,11 +1027,17 @@ void ViewerWindow::show_replay_report ( const QString &text )
 	report_->appendPlainText( QStringLiteral( "\n" ) + text );
 	inspector_->show();
 	inspector_->raise();
-	const auto sizes = inspector_splitter_->sizes();
+// The report is the splitter's last pane: it takes half of a height too small for
+// it, and the others share the rest as they did.
+	auto sizes = inspector_splitter_->sizes();
 	const auto minimum_report_height = fontMetrics().lineSpacing() * 12;
-	if (sizes.size() == 3 && sizes[2] < minimum_report_height) {
+	if (sizes.back() < minimum_report_height) {
 		const auto height = inspector_splitter_->height();
-		inspector_splitter_->setSizes( { height / 4, height / 4, height / 2 } );
+		const auto others = std::max( 1, std::accumulate( sizes.begin(), sizes.end() - 1, 0 ) );
+		for (auto &size : sizes)
+			size = size * ( height / 2 ) / others;
+		sizes.back() = height / 2;
+		inspector_splitter_->setSizes( sizes );
 	}
 	auto cursor = report_->textCursor();
 	cursor.setPosition( std::max( 0, int( report_->toPlainText().lastIndexOf( QStringLiteral( "Total:" ) ) ) ) );
@@ -1042,7 +1087,7 @@ void ViewerWindow::smoke_frame ()
 		break;
 	case 4:
 		smoke_step_ = 5;
-		planes_->setCurrentIndex( 1 );
+		z_slider_->setValue( 1 );
 		break;
 	case 5:
 		if (!minimap_->has_overview()) { smoke_finish( 1 ); return; }

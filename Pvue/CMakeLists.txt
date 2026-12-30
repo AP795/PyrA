@@ -11,12 +11,12 @@
 
 # Headers for the viewers, spelled "pvue/<name>".
 set(PVUE_PUBLIC_HEADERS
-	cache_text.h plane_display.h pvue_cache.h pvue_http.h pvue_view.h recording.h settings.h
+	cache_text.h contrast.h plane_display.h pvue_cache.h pvue_http.h pvue_view.h recording.h settings.h
 	slide_report.h synthetic_codecs.h view_compose.h view_entries.h view_frame.h view_nav.h)
 list(TRANSFORM PVUE_PUBLIC_HEADERS PREPEND "${PYRA_INCLUDE_DIR}/pvue/")
 add_library(pyra_pvue STATIC ${PVUE_PUBLIC_HEADERS}
 	view_compose.cpp view_recipe.cpp view_frame.cpp cache_text.cpp view_entries.cpp view_nav.cpp
-	recording.cpp slide_report.cpp settings.cpp plane_display.cpp display_rgba.h)
+	contrast.cpp recording.cpp slide_report.cpp settings.cpp plane_display.cpp display_rgba.h text_table.h)
 target_compile_features(pyra_pvue PUBLIC cxx_std_20)
 target_link_libraries(pyra_pvue PUBLIC Pyra::pyra)
 target_include_directories(pyra_pvue PUBLIC "${PYRA_INCLUDE_DIR}"
@@ -45,7 +45,8 @@ elseif(BUILD_TESTING)
 	add_executable(pyra_pvue_test tests/view_compose_test.cpp tests/render_display_test.cpp
 		tests/slide_report_test.cpp tests/view_frame_test.cpp
 		tests/cache_text_test.cpp tests/view_entries_test.cpp tests/view_nav_test.cpp
-		tests/recording_test.cpp tests/settings_test.cpp tests/plane_display_test.cpp tests/vectors.h)
+		tests/recording_test.cpp tests/settings_test.cpp tests/plane_display_test.cpp
+		tests/contrast_test.cpp tests/frame_content_test.cpp tests/slides.h tests/vectors.h)
 	target_link_libraries(pyra_pvue_test PRIVATE pyra_pvue)
 	target_include_directories(pyra_pvue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 	if(PYRA_PVUE_WITH_ICC)

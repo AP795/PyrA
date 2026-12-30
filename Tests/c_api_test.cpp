@@ -507,6 +507,49 @@ void test_c_api_image_htj2k_lossless_round_trip ()
 		PYRA_INVALID_ARGUMENT, "Quality 0 was accepted" );
 }
 
+
+
+// The label image of `path`: its size and kind first, then its pixels, which the
+// fixtures write as (x, y, blue).
+void check_label ( pyra_context *context, const std::filesystem::path &path, uint32_t width, uint32_t height,
+	pyra_label_kind kind, uint8_t blue )
+{
+	auto wsi = Wsi( context, path );
+	auto w = 1u, h = 1u, found = 9u;
+	auto error = pyra_error{};
+	require( pyra_get_label_image( wsi.value_, nullptr, &w, &h, &found, &error ) == PYRA_OK && w == width &&
+		h == height && found == kind, "The label size or kind differs" );
+	const auto stride = size_t( width ) * 3 + kPadding;
+	auto pixels = std::vector<uint8_t>( std::max<size_t>( 1, stride * height ), kSentinel );
+	auto buffer = pyra_image_buffer{ sizeof( pyra_image_buffer ), PYRA_PIXEL_RGB8, pixels.data(), pixels.size(), stride };
+	require( pyra_get_label_image( wsi.value_, &buffer, &w, &h, &found, &error ) == PYRA_OK, error.message );
+	for (auto y = 0u; y < height; ++y) {
+		const auto *row = pixels.data() + y * stride;
+		for (auto x = 0u; x < width; ++x)
+			require( row[x * 3] == x && row[x * 3 + 1] == y && row[x * 3 + 2] == blue, "A label pixel differs" );
+		require( row[size_t( width ) * 3] == kSentinel, "The label was written past its row" );
+	}
+	if (kind == PYRA_LABEL_NONE) {
+		require( pixels.front() == kSentinel, "A slide without a label wrote pixels" );
+		return;
+	}
+	buffer.capacity_bytes = stride;
+	require( pyra_get_label_image( wsi.value_, &buffer, &w, &h, &found, nullptr ) == PYRA_BUFFER_TOO_SMALL,
+		"A small label destination was accepted" );
+	buffer = { sizeof( pyra_image_buffer ), PYRA_PIXEL_GRAY8, pixels.data(), pixels.size(), stride };
+	require( pyra_get_label_image( wsi.value_, &buffer, &w, &h, &found, nullptr ) == PYRA_INVALID_ARGUMENT,
+		"A grey label destination was accepted" );
+}
+
+
+void test_c_api_label_image ( const std::filesystem::path &directory )
+{
+	auto context = Context{};
+	check_label( context.value_, directory / "label.ptf", 60, 40, PYRA_LABEL_LABEL, 11 );
+	check_label( context.value_, directory / "macro.ptf", 150, 50, PYRA_LABEL_MACRO, 22 );
+	check_label( context.value_, directory / "standalone.ptf", 0, 0, PYRA_LABEL_NONE, 0 );
+}
+
 } // namespace
 
 
@@ -528,6 +571,7 @@ int main ( int argc, char **argv )
 		test_color_storage( directory );
 		test_unsupported_compression( directory );
 		test_c_api_image_htj2k_lossless_round_trip();
+		test_c_api_label_image( directory );
 		const auto unicode = directory / std::filesystem::path( u8"unicode-\u03b1-\u65e5.ptf" );
 		std::filesystem::copy_file( source, unicode, std::filesystem::copy_options::overwrite_existing );
 		test_queries_and_ownership( unicode );

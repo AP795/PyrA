@@ -9,5 +9,5 @@
 		"skipLibCheck": true,
 		"strict": false
 	},
-	"files": ["../Pvue/web/pvue_types.d.ts", "viewer.js", "viewer_replay.js"]
+	"files": ["../Pvue/web/pvue_types.d.ts", "viewer.js", "viewer_replay.js", "viewer_tools.js"]
 }

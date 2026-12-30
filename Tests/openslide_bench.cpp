@@ -12,6 +12,9 @@
 //   threads = decode_threads of every C API context (default 1); the bare
 //   OpenSlide reads stay single-threaded
 
+// std::getenv is standard C++; the Windows CRT marks it deprecated.
+#define _CRT_SECURE_NO_WARNINGS
+
 #include <cstdlib>
 #include <string_view>
 #include <pyra/pyra.h>

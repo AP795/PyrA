@@ -192,7 +192,7 @@ pyra::test::ViewerRecording sample_recording ( const QString &source )
 	auto result = pyra::test::ViewerRecording{};
 	result.source = source;
 	const auto plane = pyra::test::PlaneSelection{ QStringLiteral( "DAPI \u03b1" ), -1.25 };
-	result.planes.push_back( { plane, { -100.25, 20, 1000, 800 }, 0.25f, {}, 0, PYRA_PIXEL_GRAY16, 4095 } );
+	result.planes.push_back( { plane, { -100.25, 20, 1000, 800 }, 0.25f, 0, PYRA_PIXEL_GRAY16, 4095 } );
 	const auto request = pyra::test::RenderRequest{ { -3.123456789012345, 7.123456789012345, 31.25, 29.5 },
 		0.123456789012345, plane };
 	result.requests = { request, request };

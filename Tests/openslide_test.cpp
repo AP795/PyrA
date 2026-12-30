@@ -22,6 +22,9 @@ namespace {
 
 constexpr auto kTileEdge = uint32_t{ 16 };
 constexpr auto kSentinel = uint8_t{ 0xcd };
+// The subfile types by which OpenSlide tells an Aperio slide's label and macro.
+constexpr auto kLabelSubfile = uint32_t{ 1 };
+constexpr auto kMacroSubfile = uint32_t{ 9 };
 
 void require ( bool condition, const char *message )
 {
@@ -91,6 +94,52 @@ void write_fixture ( const std::filesystem::path &path, uint32_t width,
 		width /= 2;
 		height /= 2;
 	}
+}
+
+
+// A slide laid out as Aperio's: the image, a thumbnail, then a label or a macro
+// told by its subfile type (neither for another name), whose pixels are (x, y, 11).
+void write_label_fixture ( const std::filesystem::path &path, const std::string &name, uint32_t width, uint32_t height )
+{
+	auto tiff = std::unique_ptr<TIFF, decltype( &TIFFClose )>( TIFFOpen( utf8( path ).c_str(), "w" ), TIFFClose );
+	require( tiff != nullptr, "Label fixture open failed" );
+	auto *file = tiff.get();
+	const auto directory = [file] ( uint32_t w, uint32_t h, const std::string &description, bool tiled,
+		uint32_t subfile = 0 ) {
+		TIFFSetField( file, TIFFTAG_IMAGEWIDTH, w );
+		TIFFSetField( file, TIFFTAG_IMAGELENGTH, h );
+		TIFFSetField( file, TIFFTAG_SAMPLESPERPIXEL, 3 );
+		TIFFSetField( file, TIFFTAG_BITSPERSAMPLE, 8 );
+		TIFFSetField( file, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB );
+		TIFFSetField( file, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG );
+		TIFFSetField( file, TIFFTAG_COMPRESSION, COMPRESSION_LZW );
+		TIFFSetField( file, TIFFTAG_IMAGEDESCRIPTION, description.c_str() );
+		TIFFSetField( file, TIFFTAG_SUBFILETYPE, subfile );
+		if (tiled) {
+			TIFFSetField( file, TIFFTAG_TILEWIDTH, kTileEdge );
+			TIFFSetField( file, TIFFTAG_TILELENGTH, kTileEdge );
+			auto tile = std::vector<uint8_t>( size_t( kTileEdge ) * kTileEdge * 3, uint8_t{ 128 } );
+			for (auto index = 0u; index < TIFFNumberOfTiles( file ); ++index)
+				require( TIFFWriteEncodedTile( file, index, tile.data(), tmsize_t( tile.size() ) ) > 0,
+					"Label fixture tile failed" );
+		} else {
+			TIFFSetField( file, TIFFTAG_ROWSPERSTRIP, h );
+			auto pixels = std::vector<uint8_t>( size_t( w ) * h * 3 );
+			for (size_t i = 0; i < size_t( w ) * h; ++i) {
+				pixels[i * 3] = uint8_t( i % w );
+				pixels[i * 3 + 1] = uint8_t( i / w );
+				pixels[i * 3 + 2] = 11;
+			}
+			require( TIFFWriteEncodedStrip( file, 0, pixels.data(), tmsize_t( pixels.size() ) ) > 0,
+				"Label fixture strip failed" );
+		}
+		require( TIFFWriteDirectory( file ) != 0, "Label fixture directory failed" );
+	};
+	directory( 64, 48, "Aperio Image Library\n64x48|AppMag = 20|MPP = 0.5", true );
+	directory( 32, 24, "Aperio Image Library\n64x48 -> 32x24", false );
+	directory( width, height, "Aperio Image Library\n" + name + " " + std::to_string( width ) + "x" +
+		std::to_string( height ), false,
+		name == "label" ? kLabelSubfile : name == "macro" ? kMacroSubfile : 0 );
 }
 
 
@@ -257,6 +306,31 @@ void test_terminal_decode_failure ( const std::filesystem::path &directory )
 	}
 }
 
+
+
+void test_label_image ( const std::filesystem::path &directory, const std::string &name, pyra_label_kind expected )
+{
+	constexpr auto width = 60u, height = 40u;
+	const auto path = directory / ( name + ".svs" );
+	write_label_fixture( path, name, width, height );
+	auto context = Context( PYRA_BACKEND_OPENSLIDE );
+	auto wsi = Wsi( context.value_, path );
+	auto w = 0u, h = 0u, kind = 0u;
+	auto error = pyra_error{};
+	require( pyra_get_label_image( wsi.value_, nullptr, &w, &h, &kind, &error ) == PYRA_OK, error.message );
+	require( kind == expected && w == ( expected ? width : 0 ) && h == ( expected ? height : 0 ),
+		"OpenSlide label size or kind differs" );
+	if (!expected)
+		return;
+	auto pixels = std::vector<uint8_t>( size_t( width ) * height * 3 );
+	const auto buffer = pyra_image_buffer{ sizeof( pyra_image_buffer ), PYRA_PIXEL_RGB8, pixels.data(), pixels.size(),
+		size_t( width ) * 3 };
+	require( pyra_get_label_image( wsi.value_, &buffer, &w, &h, &kind, &error ) == PYRA_OK, error.message );
+	for (size_t i = 0; i < size_t( width ) * height; ++i)
+		require( pixels[i * 3] == i % width && pixels[i * 3 + 1] == i / width && pixels[i * 3 + 2] == 11,
+			"An OpenSlide label pixel differs" );
+}
+
 } // namespace
 
 
@@ -276,6 +350,9 @@ int main ( int argc, char **argv )
 		test_geometry_pixels_and_sharing( unicode );
 		test_sparse_sampling_and_alpha( directory );
 		test_terminal_decode_failure( directory );
+		test_label_image( directory, "label", PYRA_LABEL_LABEL );
+		test_label_image( directory, "macro", PYRA_LABEL_MACRO );
+		test_label_image( directory, "other", PYRA_LABEL_NONE );
 		std::cout << "OpenSlide C API geometry, pixels, sharing, cache, staging and Unicode: PASS\n";
 		return 0;
 	} catch (const std::exception &error) {

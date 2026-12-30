@@ -9,10 +9,12 @@ SPDX-License-Identifier: MIT
 The optional `PyrA_Desktop_Viewer` application opens slides through PyrA's public C
 reader interface. All GUI/evaluator sources live here; the library has no Qt
 dependency. The viewer supports mouse dragging, wheel zoom, Fit, 1:1, and
-selection of a channel/Z plane. A vertical slider immediately right of the
-minimap selects the current channel's available Z positions and displays Z in
-micrometres. It is hidden for single-Z channels and stays synchronized with the
-channel/Z selector. Switching Z preserves the view position and zoom.
+selection of a channel and a focal position. The channel list on the toolbar
+appears when the slide has more than one channel. A vertical slider immediately
+right of the minimap selects the current channel's available Z positions and
+displays Z in micrometres; it is hidden for single-Z channels. Changing either
+preserves the view position and zoom. Another channel opens at the focus last
+chosen, or at its nearest position when it lacks that one.
 ZYP stacks expose every stored focal plane and initially select the central
 one. Their uncalibrated positions are labelled as plane numbers, without µm.
 The viewer renders through Pvue (`../Pvue/`), the display path ViewW shares, so
@@ -27,7 +29,7 @@ status file). Where no frame covers the view yet, the minimap's overview is
 drawn under it, and past 1:1 the pixels are shown unsmoothed. The status bar
 shows the position under the pointer in µm, the zoom against 1:1 and the
 resolution. A slide with channels named R, G and B
-lists a **Colour (R, G, B)** entry per focal plane first (Pvue's
+lists **Colour (R, G, B)** first among its channels (Pvue's
 `display_composites`), selected on open; the Z slider steps through them, and
 every channel stays listed for single-channel inspection.
 **Settings** (the gear, ⚙︎, on the toolbar; its texts, bounds and apply rule
@@ -55,7 +57,25 @@ ratio and the peak occupation, read after every render. Replayed requests are
 not user actions; their renders count in the cache figures.
 Replay reports include the rendered width and height, or their ranges when
 the recorded calls produce different raster sizes.
-The inspector displays the slide's metadata.
+The inspector displays the slide's metadata, and above it the slide's label, or
+its macro image when it has no label. The pane is hidden when the slide has
+neither.
+
+**Contrast**, in the inspector, has Low, High and Gamma sliders, **Auto** (fits
+Low and High to the visible area) and **Reset**. Dragged, Gamma sticks at 0.45, 1
+and 2.22; the arrow keys step past them. A change recolours the image shown
+without reading the slide again. Each channel, or colour entry, keeps its own
+contrast while the slide is open, and the minimap follows shortly after the
+slider rests. Recordings do not hold the contrast; a replay runs at the default.
+Beside the position, the status bar shows the native pixel under the pointer and
+its raw sample, before contrast and ICC; `≈` marks a value read at a reduced
+resolution.
+These are Pvue's rules and texts
+([Pvue/README.md](../Pvue/README.md#contrast-and-pixel-value)), shared with the
+web viewer.
+
+Dropping one slide file on the window opens it with the last used reader, whenever
+Open WSI is available. A gallery is dropped as its `.glr` file.
 The **Open WSI** menu offers **PyrA native** and **OpenSlide**. Its main button
 and Ctrl+O reuse the last successfully selected reader. OpenSlide is disabled
 unless the library was built with `PYRA_WITH_OPENSLIDE=ON`; see the

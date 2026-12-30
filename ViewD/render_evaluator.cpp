@@ -101,6 +101,16 @@ QString reader_settings_text ( const pyra_context_options &options )
 }
 
 
+pyra_context_stats unknown_lookups ()
+{
+	auto stats = pyra_context_stats{};
+	stats.struct_size = sizeof( stats );
+	stats.compressed_cache_hits = stats.compressed_cache_misses = PYRA_STAT_UNAVAILABLE;
+	stats.decoded_cache_hits = stats.decoded_cache_misses = PYRA_STAT_UNAVAILABLE;
+	return stats;
+}
+
+
 QString cache_report_text ( const pyra_context_options &options, const pyra_context_stats &stats )
 {
 	const auto ratio = [] ( uint64_t hits, uint64_t misses ) {
@@ -191,6 +201,9 @@ OpenInfo RenderEvaluator::open ( const QString &path, const pyra_context_options
 		if (!info.error.isEmpty())
 			return info;
 		const auto canonical = QFileInfo( path ).canonicalFilePath();
+// The held frames borrow the closing slide's colour profile.
+		view_ = {};
+		overview_ = {};
 		std::swap( context_, candidate.context_ );
 		std::swap( wsi_, candidate.wsi_ );
 		options_ = options;
@@ -218,6 +231,8 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 	recording_ = false;
 	recorded_.clear();
 	planes_.clear();
+	view_ = {};
+	overview_ = {};
 	if (wsi_)
 		pyra_close( std::exchange( wsi_, nullptr ), nullptr );
 	auto info = OpenInfo{};
@@ -240,7 +255,7 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 		const auto z_is_index = !std::isfinite( plane.z_um );
 		info.planes.push_back( { { QString::fromUtf8( plane.channel ), z_is_index ? double( i ) : plane.z_um },
 			QRectF( plane.bounds.x_um, plane.bounds.y_um, plane.bounds.width_um, plane.bounds.height_um ),
-			float( plane.native_mpp ), {}, i, plane.pixel_format, plane.max_sample_value, z_is_index } );
+			float( plane.native_mpp ), i, plane.pixel_format, plane.max_sample_value, z_is_index, false, {} } );
 	}
 	info.metadata = QStringLiteral( "%1\n\n" ).arg( path );
 	if (pyra_get_property_count( wsi_, &count, &error ) != PYRA_OK) {
@@ -270,6 +285,8 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 		return info;
 	}
 	add_colour_planes( &info );
+	if (!info.error.isEmpty())
+		return info;
 	planes_ = info.planes;
 	return info;
 }
@@ -277,21 +294,23 @@ OpenInfo RenderEvaluator::load ( const QString &path )
 
 // The plane list is Pvue's (view_entries), as ViewW's: the slide's colour
 // composites first, one per focal plane with its R plane's geometry, then every
-// plane, with their labels and the entry a first open selects.
+// plane, with their channels and the entry a first open selects.
 void RenderEvaluator::add_colour_planes ( OpenInfo *info ) const
 {
 	const auto planes = std::move( info->planes );
-	const auto list = pyra::pvue::view_entries( descs_, gallery_, planes[info->default_plane_index].index );
+	info->views = pyra::pvue::view_entries( descs_, gallery_, planes[info->default_plane_index].index );
 	info->planes.clear();
-	for (const auto &view : list.entries) {
+	for (const auto &view : info->views.entries) {
 		const auto reference = std::find_if( planes.begin(), planes.end(), [&view] ( const auto &plane ) {
 			return plane.index == view.reference;
 		} );
-		if (reference == planes.end())
-			continue;
+		if (reference == planes.end()) {
+			info->error = QStringLiteral( "The slide's plane list is inconsistent." );
+			return;
+		}
 		auto entry = *reference;
-		entry.label = QString::fromStdString( view.label );
 		entry.icc_available = view.icc_available;
+		entry.contrast = view.contrast;
 		if (view.display) {
 			entry.plane = { QString::fromUtf8( kColourChannel ), reference->plane.zlevel, true };
 			entry.pixel_format = PYRA_PIXEL_RGB8;
@@ -299,17 +318,18 @@ void RenderEvaluator::add_colour_planes ( OpenInfo *info ) const
 		}
 		info->planes.push_back( std::move( entry ) );
 	}
-	info->default_plane_index = int( std::min( list.preferred, info->planes.size() - 1 ) );
+	info->default_plane_index = int( info->views.preferred );
 }
 
 
-RenderResult RenderEvaluator::render ( const RenderRequest &request, bool display )
+RenderResult RenderEvaluator::render ( const RenderRequest &request, bool display,
+	const pyra::pvue::Contrast &contrast )
 {
-	return render_frame( request, display, RenderPurpose::Viewport );
+	return render_frame( request, display, RenderPurpose::Viewport, contrast, &view_ );
 }
 
 
-RenderResult RenderEvaluator::overview ( const PlaneSelection &plane )
+RenderResult RenderEvaluator::overview ( const PlaneSelection &plane, const pyra::pvue::Contrast &contrast )
 {
 	const auto found = std::find_if( planes_.begin(), planes_.end(), [&] ( const auto &info ) {
 		return info.plane == plane;
@@ -321,15 +341,93 @@ RenderResult RenderEvaluator::overview ( const PlaneSelection &plane )
 	}
 	const auto &rect = found->bounds;
 	const auto overview = pyra::pvue::overview_view( { rect.x(), rect.y(), rect.width(), rect.height(), 0 } );
-	return render_frame( { rect, overview.mpp, plane }, true, RenderPurpose::Overview );
+	return render_frame( { rect, overview.mpp, plane }, true, RenderPurpose::Overview, contrast, &overview_ );
 }
 
 
-RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
-	bool display, RenderPurpose purpose )
+RenderResult RenderEvaluator::recolour_held ( HeldFrame *held, const pyra::pvue::Contrast &contrast )
+{
+	auto result = RenderResult{};
+	result.request = *held->request;
+	result.contrast = contrast;
+	result.incomplete = !held->frame.content.complete;
+	result.output = QSize( int( held->frame.width ), int( held->frame.height ) );
+	const auto start = Clock::now();
+	if (!pyra::pvue::recolour_frame( &held->frame, contrast ))
+		return result;
+	result.render_ms = elapsed_ms( start );
+	result.image = display_image( held->frame );
+	return result;
+}
+
+
+RenderResult RenderEvaluator::recolour ( const RenderRequest &shown, const pyra::pvue::Contrast &contrast )
+{
+	return view_.request == shown ? recolour_held( &view_, contrast ) : RenderResult{};
+}
+
+
+RenderResult RenderEvaluator::recolour_overview ( const PlaneSelection &plane, const pyra::pvue::Contrast &contrast )
+{
+	return overview_.request && overview_.request->plane == plane ? recolour_held( &overview_, contrast )
+		: RenderResult{};
+}
+
+
+bool RenderEvaluator::auto_contrast ( const RenderRequest &visible, pyra::pvue::Contrast *contrast ) const
+{
+	return view_.request && view_.request->plane == visible.plane &&
+		pyra::pvue::frame_auto_contrast( view_.frame, view_rect( visible ), contrast );
+}
+
+
+QString RenderEvaluator::pixel_text ( const PlaneSelection &plane, QPointF metric ) const
+{
+	return view_.request && view_.request->plane == plane
+		? QString::fromStdString( pyra::pvue::frame_pixel_text( view_.frame, metric.x(), metric.y() ) ) : QString{};
+}
+
+
+SlideLabel RenderEvaluator::label () const
+{
+	auto result = SlideLabel{};
+	auto width = uint32_t{};
+	auto height = uint32_t{};
+	auto kind = pyra_label_kind( PYRA_LABEL_NONE );
+	auto error = pyra_error{};
+	const auto failed = [&] {
+		result.error = QString::fromUtf8( error.message );
+		return result;
+	};
+	if (!wsi_)
+		return result;
+	if (pyra_get_label_image( wsi_, nullptr, &width, &height, &kind, &error ) != PYRA_OK)
+		return failed();
+	if (kind == PYRA_LABEL_NONE)
+		return result;
+	auto image = QImage( int( width ), int( height ), QImage::Format_RGB888 );
+	if (image.isNull()) {
+		result.error = QStringLiteral( "Unable to allocate the label image." );
+		return result;
+	}
+	const auto stride = size_t( image.bytesPerLine() );
+	const auto target = pyra_image_buffer{ sizeof( pyra_image_buffer ), PYRA_PIXEL_RGB8, image.bits(),
+		stride * height, stride };
+	if (pyra_get_label_image( wsi_, &target, &width, &height, &kind, &error ) != PYRA_OK)
+		return failed();
+	result.image = std::move( image );
+	result.macro = kind == PYRA_LABEL_MACRO;
+	return result;
+}
+
+
+RenderResult RenderEvaluator::render_frame ( const RenderRequest &request, bool display, RenderPurpose purpose,
+	const pyra::pvue::Contrast &contrast, HeldFrame *held )
 {
 	auto result = RenderResult{};
 	result.request = request;
+	result.contrast = contrast;
+	held->request.reset();
 	if (!wsi_ || !valid_render_request( request )) {
 		result.error = QStringLiteral( "No open slide or invalid render rectangle/mpp." );
 		return result;
@@ -364,19 +462,23 @@ RenderResult RenderEvaluator::render_frame ( const RenderRequest &request,
 			request.xywh.height(), request.mpp };
 		auto reason = std::string{};
 		const auto start = Clock::now();
-		const auto status = pyra::pvue::render_display( wsi_, recipe, view, &frame_, &reason,
-			apply_icc_ && plane->icc_available );
+		const auto status = pyra::pvue::render_display( wsi_, recipe, view, &held->frame, &reason,
+			apply_icc_ && plane->icc_available, contrast );
 		result.render_ms = elapsed_ms( start );
-		if (purpose == RenderPurpose::Viewport && options_.backend == PYRA_BACKEND_NATIVE) {
-			auto usage = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
+		if (purpose != RenderPurpose::Overview && options_.backend == PYRA_BACKEND_NATIVE) {
+			auto usage = pyra_cache_usage{};
+			usage.struct_size = sizeof( usage );
 			if (pyra_get_cache_usage( wsi_, -1, &usage, nullptr ) == PYRA_OK && usage.level_index >= 0)
 				last_view_level_ = usage.level_index;
 		}
 		result.incomplete = status == PYRA_INCOMPLETE;
 		if (status != PYRA_OK && status != PYRA_INCOMPLETE) {
 			result.error = QString::fromStdString( reason );
-		} else if (display) {
-			result.image = display_image( frame_ );
+			return result;
+		}
+		held->request = request;
+		if (display) {
+			result.image = display_image( held->frame );
 			if (result.image.isNull())
 				result.error = QStringLiteral( "Unable to allocate the display image." );
 		}
@@ -408,10 +510,12 @@ CacheUsage RenderEvaluator::cache_usage () const
 	auto usage = CacheUsage{};
 	usage.options = options_;
 	usage.image_open = wsi_ != nullptr;
-	auto stats = pyra_context_stats{ sizeof( pyra_context_stats ) };
+	auto stats = pyra_context_stats{};
+	stats.struct_size = sizeof( stats );
 	if (pyra_context_get_stats( context_, &stats, nullptr ) == PYRA_OK)
 		usage.stats = stats;
-	auto occupancy = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
+	auto occupancy = pyra_cache_usage{};
+	occupancy.struct_size = sizeof( occupancy );
 	if (wsi_ && options_.backend == PYRA_BACKEND_NATIVE &&
 		pyra_get_cache_usage( wsi_, last_view_level_, &occupancy, nullptr ) == PYRA_OK)
 		usage.occupancy = occupancy;
@@ -467,15 +571,19 @@ ReplayReport RenderEvaluator::replay ()
 	}
 	auto times = std::vector<double>{};
 	times.reserve( recorded_.size() );
-	auto before = pyra_context_stats{ sizeof( pyra_context_stats ) };
+	auto before = pyra_context_stats{};
+	before.struct_size = sizeof( before );
 	const auto have_before = pyra_context_get_stats( context_, &before, nullptr ) == PYRA_OK;
+// The view on screen keeps its samples. A replay runs at the default contrast,
+// whatever the viewer shows, so its timings compare with any other run's.
+	auto scratch = HeldFrame{};
 	const auto start = Clock::now();
 	for (auto i = std::size_t{ 0 }; i < recorded_.size(); ++i) {
 		if (cancel_.load( std::memory_order_relaxed )) {
 			report.cancelled = true;
 			break;
 		}
-		auto frame = render( recorded_[i], i + 1 == recorded_.size() );
+		auto frame = render_frame( recorded_[i], i + 1 == recorded_.size(), RenderPurpose::Replay, {}, &scratch );
 		if (!frame.output.isEmpty()) {
 			report.minimum_output = report.minimum_output.isEmpty() ? frame.output : report.minimum_output.boundedTo( frame.output );
 			report.maximum_output = report.maximum_output.expandedTo( frame.output );
@@ -491,7 +599,8 @@ ReplayReport RenderEvaluator::replay ()
 		}
 	}
 	report.wall_ms = elapsed_ms( start );
-	auto after = pyra_context_stats{ sizeof( pyra_context_stats ) };
+	auto after = pyra_context_stats{};
+	after.struct_size = sizeof( after );
 	if (have_before && pyra_context_get_stats( context_, &after, nullptr ) == PYRA_OK) {
 		const auto delta = [] ( uint64_t previous, uint64_t current ) {
 			return previous == PYRA_STAT_UNAVAILABLE || current == PYRA_STAT_UNAVAILABLE || current < previous

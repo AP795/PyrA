@@ -27,6 +27,8 @@ bool run_view_entries_tests ();
 bool run_view_nav_tests ();
 bool run_recording_tests ();
 bool run_settings_tests ();
+bool run_contrast_tests ();
+bool run_frame_content_tests ();
 bool run_plane_display_tests ();
 #if defined(PYRA_PVUE_WITH_ICC)
 bool run_display_icc_tests ( const std::filesystem::path &output );
@@ -240,8 +242,10 @@ int main ( int argc, char **argv )
 	passed &= run_recording_tests();
 	passed &= run_settings_tests();
 	passed &= run_plane_display_tests();
+	passed &= run_contrast_tests();
 	const auto output = std::filesystem::path( std::u8string( reinterpret_cast<const char8_t *>( argv[1] ) ) );
 	passed &= run_render_display_tests( output );
+	passed &= run_frame_content_tests();
 #if defined(PYRA_PVUE_WITH_ICC)
 	passed &= run_display_icc_tests( output );
 #endif

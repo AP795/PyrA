@@ -15,7 +15,9 @@ target_link_libraries(pyra_fixture_writer PRIVATE pyra_core Qt6::Core)
 add_executable(PyrA_Desktop_Viewer main.cpp viewer_window.cpp viewer_window.h
 	viewport.cpp viewport.h minimap.cpp minimap.h open_wsi_dialog.cpp open_wsi_dialog.h
 	generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h settings_widgets.h pyra.qrc)
-target_sources(PyrA_Desktop_Viewer PRIVATE cache_usage_widget.cpp cache_usage_widget.h)
+set(PYRA_VIEWER_TOOL_SOURCES cache_usage_widget.cpp cache_usage_widget.h contrast_widget.cpp contrast_widget.h
+	label_widget.cpp label_widget.h viewer_tools.cpp)
+target_sources(PyrA_Desktop_Viewer PRIVATE ${PYRA_VIEWER_TOOL_SOURCES})
 set_target_properties(PyrA_Desktop_Viewer PROPERTIES AUTOMOC ON AUTORCC ON)
 target_compile_definitions(PyrA_Desktop_Viewer PRIVATE PYRA_GUI_LOG_DIRECTORY="${PROJECT_BINARY_DIR}/logs")
 if(WIN32)
@@ -35,6 +37,8 @@ add_dependencies(PyrA_Desktop_Viewer pyra_fixture_writer)
 if(MSVC)
 	target_compile_options(pyra_gui_support PRIVATE /W4 /permissive- /utf-8)
 	target_compile_options(PyrA_Desktop_Viewer PRIVATE /W4 /permissive- /utf-8)
+# Qt's entry library defines WinMain and wWinMain; lld-link asks which one starts.
+	target_link_options(PyrA_Desktop_Viewer PRIVATE /ENTRY:WinMainCRTStartup)
 else()
 	target_compile_options(pyra_gui_support PRIVATE -Wall -Wextra)
 	target_compile_options(PyrA_Desktop_Viewer PRIVATE -Wall -Wextra)
@@ -73,7 +77,7 @@ if(BUILD_TESTING)
 	add_executable(pyra_viewer_behavior_test viewer_behavior_test.cpp viewer_window.cpp
 		viewport.cpp viewport.h minimap.cpp minimap.h open_wsi_dialog.cpp open_wsi_dialog.h
 		generate_wsi_dialog.cpp generate_wsi_dialog.h settings_dialog.cpp settings_dialog.h)
-	target_sources(pyra_viewer_behavior_test PRIVATE cache_usage_widget.cpp cache_usage_widget.h)
+	target_sources(pyra_viewer_behavior_test PRIVATE ${PYRA_VIEWER_TOOL_SOURCES})
 	set_target_properties(pyra_viewer_behavior_test PROPERTIES AUTOMOC ON)
 	target_link_libraries(pyra_viewer_behavior_test PRIVATE pyra_gui_support Qt6::Widgets)
 	target_compile_options(pyra_viewer_behavior_test PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

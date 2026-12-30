@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "web_server.h"
+#include "web_view_tools_test.h"
 #include "pvue/view_compose.h"
 
 #if PYRA_WEB_WITH_BRIDGE
@@ -982,7 +983,9 @@ int main ( int argc, char **argv )
 			require( count == 10 && response->body.find( "nan" ) == std::string::npos &&
 				response->body.find( "pyra.default-plane-index" ) != std::string::npos &&
 				response->body.find( "\"preferred_view\":\"2\"" ) != std::string::npos &&
-				response->body.find( "\"z_label\":\"Z plane 3\"" ) != std::string::npos,
+				response->body.find( "\"z_label\":\"Z plane 3\"" ) != std::string::npos &&
+				response->body.find( "\"channels\":[{\"label\":\"Default\",\"views\":[0,1,2,3,4]}]" ) != std::string::npos &&
+				response->body.find( "\"channel_index\":0,\"in_channel\":[2]" ) != std::string::npos,
 				"Web ZYP planes lost their index units or central-plane preference" );
 			const auto version = generation( response->body );
 			for (auto plane = 0; plane < 5; ++plane) {
@@ -993,6 +996,7 @@ int main ( int argc, char **argv )
 					"Web ZYP request rendered a different focal plane" );
 			}
 		} );
+		run_view_tools_tests( run, host.port_, headers.find( "Cookie" )->second, headers.find( "X-Pyra-Session" )->second );
 #if PYRA_WEB_WITH_BRIDGE && USE_DCMTK
 		{
 			const auto root = pyra::web::utf8_path( argv[1] ) / "analyse";

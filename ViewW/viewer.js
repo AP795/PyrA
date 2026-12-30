@@ -121,7 +121,7 @@ function showLastReport() {
 	if (pending?.text) showReport(pending.text, `The slide was closed with the page, ${new Date(pending.closed).toLocaleString()}.`);
 }
 const state = {
-	config: null, image: null, views: [], plane: null, zPlanes: [], generation: 0, epoch: 0,
+	config: null, image: null, views: [], channels: [], plane: null, focus: null, zPlanes: [], generation: 0, epoch: 0,
 	x: 0, y: 0, mpp: 1, frame: null, inflight: null, overview: null, halo: 0,
 	busy: false, opening: false, generating: false, analysing: false, openOptions: null, notice: null,
 	pendingOpen: null, pendingOverview: null, pendingRender: null, nextViewId: 0, haloFailure: null,
@@ -132,7 +132,8 @@ function showStatus(message) { $('status').textContent = message; }
 
 function updateControls() {
 	const replaying = Boolean(viewHooks.busy?.());
-	for (const id of ['plane', 'z-slider', 'fit', 'native', 'zoom-in', 'zoom-out'])
+	for (const id of ['channel', 'z-slider', 'fit', 'native', 'zoom-in', 'zoom-out', 'contrast-low', 'contrast-high',
+		'contrast-gamma', 'contrast-auto', 'contrast-reset'])
 		$(id).disabled = state.opening || replaying || !state.image;
 	for (const id of ['browse', 'welcome-open', 'settings', 'last-report'])
 		$(id).disabled = replaying;
@@ -187,7 +188,6 @@ async function api(path, options = {}) {
 
 function ratio() { return window.devicePixelRatio || 1; }
 function dimensions() { return {width: canvas.width, height: canvas.height}; }
-function selectedPlane() { return state.views.find(view => view.key === $('plane').value); }
 
 function updateLabels() {
 	if (!state.plane) return;
@@ -201,6 +201,7 @@ function viewRequest() {
 	return {
 		epoch: state.epoch, generation: state.generation,
 		plane: state.plane.index, display: Boolean(state.plane.display), icc: iccEnabled(state.plane),
+		contrast: viewHooks.contrast?.(),
 		x: state.x - width * state.mpp / 2,
 		y: state.y - height * state.mpp / 2, width: width * state.mpp,
 		height: height * state.mpp, mpp: state.mpp * scale
@@ -371,6 +372,12 @@ function changed() {
 	if (state.plane && !state.opening && !viewHooks.busy?.())
 		report.action(frameCovers(state.frame, viewRequest()), performance.now());
 	draw();
+	scheduleView();
+}
+
+// Renders the current view when the shown frame does not serve it, or colours
+// that frame again when only the contrast differs (Pvue.recolourRequest).
+function scheduleView() {
 	if (!state.plane || state.timer !== null || !needsRender(viewRequest())) return;
 	if (viewHooks.busy?.()) return;
 	state.timer = setTimeout(() => {
@@ -378,7 +385,7 @@ function changed() {
 		if (!state.plane || state.opening || viewHooks.busy?.()) return;
 		const view = viewRequest();
 		if (!needsRender(view)) return;
-		dispatchView(haloRequest(view));
+		dispatchView(Pvue.recolourRequest(state.frame, view, state.halo) ?? haloRequest(view));
 	}, state.config.render_delay_ms);
 }
 
@@ -386,7 +393,8 @@ function changed() {
 // each view frame shown (complete or not) or failed, each open, and whether it
 // holds the renderer (navigation then renders nothing).
 const viewHooks = {sent: null, shown: null, failed: null, beforeOpen: null, opened: null, controls: null,
-	busy: null, escape: null};
+	busy: null, escape: null, configured: null, contrast: null, selected: null, presented: null, pointer: null,
+	replaced: null};
 
 // Sends a view request on its way: the browser client renders it, or decodes the
 // server's frame of it, or the server renders it. Returns who renders it.
@@ -394,7 +402,7 @@ function dispatchView(request) {
 	request.viewId = ++state.nextViewId;
 	state.inflight = request;
 	state.pendingRender = null;
-	viewHooks.sent?.(request);
+	if (!request.recolour) viewHooks.sent?.(request);
 	if (client?.usable(request)) { client.send(request); return 'browser'; }
 	serverView(request);
 	return 'server';
@@ -627,7 +635,7 @@ async function applySettings() {
 		reportReset('client', resets.browser);
 		if (resets.server || resets.browser) showStatus('Caches reset; their hit counts restart.');
 	} catch (error) { showStatus(`Caches not reset: ${error.message}`); }
-	if (iccChanged && state.plane && !state.opening) selectPlane(true);
+	if (iccChanged && state.plane && !state.opening) selectPlane(state.plane, true);
 	await refreshCache();
 }
 
@@ -687,8 +695,9 @@ function presentView(bitmap, request, complete, renderer, width, height, renderM
 		}
 	}
 	state.frame?.bitmap.close();
-	state.frame = {bitmap, request, complete};
+	state.frame = {bitmap, request, complete, renderer};
 	draw();
+	viewHooks.presented?.();
 	if (request.replay === undefined) reportShown();
 	viewHooks.shown?.(request, complete, renderer);
 	$('render-time').textContent = `${renderMs.toFixed(2)} ms (${renderer})`;
@@ -837,8 +846,7 @@ function resize() {
 }
 
 function updateZSlider() {
-	state.zPlanes = state.views.filter(plane => plane.channel === state.plane.channel)
-		.sort((a, b) => a.z - b.z);
+	state.zPlanes = state.channels[state.plane.channel_index].views.map(index => state.views[index]);
 	const slider = $('z-slider');
 	slider.max = state.zPlanes.length - 1;
 	slider.value = state.zPlanes.findIndex(plane => plane.key === state.plane.key);
@@ -848,8 +856,8 @@ function updateZSlider() {
 	$('z-control').hidden = state.zPlanes.length < 2;
 }
 
-function selectPlane(preserveView = false) {
-	state.plane = selectedPlane();
+function selectPlane(plane, preserveView = false) {
+	state.plane = plane;
 	updateZSlider();
 	++state.epoch;
 	state.pendingRender = state.inflight = null;
@@ -857,41 +865,45 @@ function selectPlane(preserveView = false) {
 	state.frame?.bitmap.close();
 	state.overview?.close();
 	state.frame = state.overview = null;
+	viewHooks.selected?.();
 	requestOverview();
-	if (preserveView) changed(); else fit();
+	if (preserveView) setView(navView()); else fit();
 	pump();
 }
 
 // The minimap's overview: rendered by the browser client from the coarsest
 // tiles, the colour composite included; the server renders it otherwise.
-function requestOverview(direct = false) {
+function requestOverview(direct = false, recolour = false) {
 	const plane = state.plane;
+	const contrast = viewHooks.contrast?.();
 	const request = {epoch: state.epoch, generation: state.generation, plane: plane.index, display: Boolean(plane.display),
-		icc: iccEnabled(plane), ...Pvue.overviewRect(plane, state.config.overview_edge)};
+		icc: iccEnabled(plane), contrast, recolour, ...Pvue.overviewRect(plane, state.config.overview_edge)};
 	if (!direct && client?.usable(request)) {
 		state.pendingOverview = null;
 		client.send(request, 'render', 'overview');
 	} else {
 		state.pendingOverview = {generation: request.generation, plane: request.plane, display: request.display, icc: request.icc,
-			overview: 1, epoch: request.epoch};
+			contrast, overview: 1, epoch: request.epoch};
 		pump();
 	}
 }
 
-// The plane list: the colour composites first, then every plane.
-function fillPlaneList() {
-	$('plane').replaceChildren(...state.views.map(plane => {
+// The slide's channels, the colour composite first, offered only when there is
+// a choice. The Z slider picks the focal position.
+function fillChannelList() {
+	$('channel').replaceChildren(...state.channels.map((channel, index) => {
 		const option = document.createElement('option');
-		option.value = plane.key;
-		option.textContent = plane.label;
+		option.value = String(index);
+		option.textContent = channel.label;
 		return option;
 	}));
+	$('channel-control').hidden = state.channels.length < 2;
 }
 
 async function pixels(request) {
-	const {generation, plane, display, icc, overview, x, y, width, height, mpp} = request;
+	const {generation, plane, display, icc, contrast, recolour, overview, x, y, width, height, mpp} = request;
 	const params = new URLSearchParams(/** @type {Record<string, any>} */ ({generation, plane, display: Boolean(display),
-		icc: icc ? '1' : '0'}));
+		icc: icc ? '1' : '0', ...contrast, ...(recolour ? {recolour: '1'} : {})}));
 	if (overview) params.set('overview', overview);
 	else for (const [key, value] of Object.entries({x, y, width, height, mpp})) params.set(key, value);
 	const started = performance.now();
@@ -919,11 +931,14 @@ async function doOpen(task) {
 	const previous = state.plane;
 	state.image = image;
 	state.views = image.views;
+	state.channels = image.channels;
 	state.generation = image.generation;
+	viewHooks.replaced?.(Boolean(task.reload));
 	startClient();
-	fillPlaneList();
+	fillChannelList();
 	const kept = task.reload ? matchingPlane(state.views, previous) : null;
-	$('plane').value = kept?.key ?? image.preferred_view;
+	state.focus = kept ?? state.views.find(view => view.key === image.preferred_view);
+	$('channel').value = String(state.focus.channel_index);
 	state.openOptions = {...task.options};
 	rememberImage(state.openOptions);
 	if (closingReport) showReport(closingReport);
@@ -943,7 +958,7 @@ async function doOpen(task) {
 	showStatus(state.notice || `Opened ${task.options.path} · ${image.open_ms.toFixed(1)} ms`);
 	state.opening = false;
 	updateControls();
-	selectPlane(Boolean(kept));
+	selectPlane(state.focus, Boolean(kept));
 	viewHooks.opened?.();
 }
 
@@ -1484,15 +1499,17 @@ $('analyse-form').addEventListener('submit', async event => {
 		await pollAnalyse();
 	} catch (error) { failAnalyse(error); }
 });
-$('plane').addEventListener('change', () => {
-	if (viewHooks.busy?.()) return;
-	selectPlane(state.plane?.channel === selectedPlane()?.channel);
+// Another channel at the focus last chosen, or its nearest: a channel without
+// that position does not move the focus for the next one.
+$('channel').addEventListener('change', () => {
+	if (!state.focus || state.opening || viewHooks.busy?.()) return;
+	selectPlane(state.views[state.focus.in_channel[Number($('channel').value)]], true);
 });
 $('z-slider').addEventListener('input', () => {
 	const plane = state.zPlanes[Number($('z-slider').value)];
 	if (!plane || state.opening || viewHooks.busy?.()) return;
-	$('plane').value = plane.key;
-	selectPlane(true);
+	state.focus = plane;
+	selectPlane(plane, true);
 });
 $('backend').addEventListener('change', () => { $('threads').disabled = $('backend').value === '1'; });
 $('fit').addEventListener('click', fit);
@@ -1517,6 +1534,7 @@ canvas.addEventListener('pointermove', event => {
 	const x = state.x + (event.clientX - box.left - canvas.clientWidth / 2) * ratio() * state.mpp;
 	const y = state.y + (event.clientY - box.top - canvas.clientHeight / 2) * ratio() * state.mpp;
 	$('position').textContent = Pvue.positionText(x, y);
+	viewHooks.pointer?.({x, y});
 	if (!state.drag || state.drag.id !== event.pointerId) return;
 	const dx = (event.clientX - state.drag.x) * ratio();
 	const dy = (event.clientY - state.drag.y) * ratio();
@@ -1577,6 +1595,7 @@ async function start() {
 		catch (_) { /* Storage blocked. */ }
 		navigation = Pvue.nav(state.config.nav);
 		setupSettings();
+		viewHooks.configured?.();
 		$('root-label').textContent = state.config.root;
 		showRootEditor(false);
 		makeClient();

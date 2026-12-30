@@ -12,18 +12,19 @@ foreach(httplib_file httplib.h LICENSE)
 endforeach()
 
 set(pyra_pvue_web "${PROJECT_SOURCE_DIR}/Pvue/web")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS index.html viewer.css viewer.js viewer_replay.js
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS index.html viewer.css viewer.js viewer_replay.js viewer_tools.js
 	"${pyra_pvue_web}/pvue_view.js" "${pyra_pvue_web}/pvue_settings.js" "${pyra_pvue_web}/pvue_worker.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/index.html" PYRA_WEB_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer.css" PYRA_WEB_CSS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer.js" PYRA_WEB_JS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer_replay.js" PYRA_WEB_REPLAY_JS)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/viewer_tools.js" PYRA_WEB_TOOLS_JS)
 file(READ "${pyra_pvue_web}/pvue_view.js" PYRA_WEB_PVUE_JS)
 file(READ "${pyra_pvue_web}/pvue_settings.js" PYRA_WEB_SETTINGS_JS)
 file(READ "${pyra_pvue_web}/pvue_worker.js" PYRA_WEB_WORKER_JS)
 configure_file(web_assets.h.in "${CMAKE_CURRENT_BINARY_DIR}/web_assets.h" @ONLY)
 
-add_library(pyra_web_support STATIC web_server.cpp web_analyse.cpp web_recording.cpp)
+add_library(pyra_web_support STATIC web_server.cpp web_analyse.cpp web_recording.cpp web_view_tools.cpp)
 
 # The browser client: the output directory of an Emscripten build of Pvue/wasm
 # (see Pvue/README.md). When set, the viewer embeds it and renders in the browser
@@ -97,14 +98,14 @@ if(BUILD_TESTING)
 	find_program(PYRA_NODE_EXECUTABLE NAMES node)
 	if(PYRA_NODE_EXECUTABLE)
 		add_test(NAME pyra_web_navigation COMMAND "${PYRA_NODE_EXECUTABLE}" --test
-			"${CMAKE_CURRENT_SOURCE_DIR}/viewer_test.cjs")
+			"${CMAKE_CURRENT_SOURCE_DIR}/viewer_test.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/viewer_tools_test.cjs")
 		find_program(PYRA_TSC_EXECUTABLE NAMES tsc.cmd tsc)
 		if(PYRA_TSC_EXECUTABLE)
 			add_test(NAME pyra_web_typecheck COMMAND "${PYRA_TSC_EXECUTABLE}" --pretty false
 				-p "${CMAKE_CURRENT_SOURCE_DIR}/jsconfig.json")
 		endif()
 	endif()
-	add_executable(pyra_web_server_test web_server_test.cpp)
+	add_executable(pyra_web_server_test web_server_test.cpp web_view_tools_test.cpp)
 	target_link_libraries(pyra_web_server_test PRIVATE pyra_web_support)
 	target_include_directories(pyra_web_server_test SYSTEM PRIVATE "${PYRA_HTTPLIB_DIR}")
 	if(TARGET pyra_bridge)

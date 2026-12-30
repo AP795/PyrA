@@ -9,6 +9,7 @@
 // slide at a time, used from one worker thread.
 
 #include "pvue/cache_text.h"
+#include "pvue/contrast.h"
 #include "display_rgba.h"
 #include "pvue/pvue_cache.h"
 #include "pvue/pvue_http.h"
@@ -39,15 +40,28 @@ struct Client {
 	std::vector<pyra::pvue::PlaneDesc> planes;
 	bool gallery = false;
 	std::vector<uint32_t> composites;	// display_composites' planes, three per composite
-	pyra::pvue::Frame frame;
+// The last view and the last overview, each with its samples (pvue_client_target
+// chooses), and the last frame decoded for the server.
+	std::array<pyra::pvue::Frame, 2> frames;
+	pyra::pvue::Frame decoded;
+	pyra::pvue::Contrast contrast;		// of the next renders and recolours
+	size_t target = 0;					// the frame they work on
+	const pyra::pvue::Frame *result = &decoded;	// pvue_client_pixels' frame
+	std::array<double, 2> window{};		// pvue_client_auto's answer
+	std::string text;					// pvue_client_pixel_text's answer
 	std::vector<unsigned char> samples;
+	pyra::pvue::Frame &frame () { return frames[target]; }
 };
 
 Client client;
 
 
+// The frames go with the slide: they borrow its colour profiles.
 void close_slide ()
 {
+	client.frames = {};
+	client.decoded = {};
+	client.result = &client.decoded;
 	if (client.wsi)
 		pyra_close( client.wsi, nullptr );
 	if (client.context)
@@ -161,6 +175,17 @@ EMSCRIPTEN_KEEPALIVE const pyra_tile_id *pvue_client_missing ()
 }
 
 
+// What the next renders and recolours work on: the view's frame (0) or the
+// overview's (1), and the contrast (pyra::pvue::Contrast). Until called, the
+// view at the default contrast.
+EMSCRIPTEN_KEEPALIVE void pvue_client_target ( uint32_t overview, double low, double high, double gamma )
+{
+	client.target = overview != 0 ? 1 : 0;
+	const auto contrast = pyra::pvue::Contrast{ low, high, gamma };
+	client.contrast = pyra::pvue::contrast_valid( contrast ) ? contrast : pyra::pvue::Contrast{};
+}
+
+
 // Renders a rectangle (microns) of one plane at `mpp` to RGBA8. Returns OK,
 // INCOMPLETE (missing tiles are background and now queued) or an error.
 EMSCRIPTEN_KEEPALIVE int pvue_client_render ( uint32_t plane, double x, double y, double width, double height,
@@ -168,7 +193,8 @@ EMSCRIPTEN_KEEPALIVE int pvue_client_render ( uint32_t plane, double x, double y
 {
 	auto error = std::string{};
 	const auto status = pyra::pvue::render_plane( client.wsi, plane, view_rect( x, y, width, height, mpp ),
-		&client.frame, &error, apply_icc != 0 );
+		&client.frame(), &error, apply_icc != 0, client.contrast );
+	client.result = &client.frame();
 	report( status == PYRA_INCOMPLETE ? PYRA_OK : status, error );
 	return status;
 }
@@ -183,9 +209,39 @@ EMSCRIPTEN_KEEPALIVE int pvue_client_render_display ( uint32_t reference, double
 	const auto recipe = pyra::pvue::display_recipe( client.planes, client.gallery, reference );
 	auto error = std::string{};
 	const auto status = pyra::pvue::render_display( client.wsi, recipe, view_rect( x, y, width, height, mpp ),
-		&client.frame, &error, apply_icc != 0 );
+		&client.frame(), &error, apply_icc != 0, client.contrast );
+	client.result = &client.frame();
 	report( status == PYRA_INCOMPLETE ? PYRA_OK : status, error );
 	return status;
+}
+
+
+// The target's last render under the target's contrast, from the samples it
+// kept (pyra::pvue::recolour_frame): 1, or 0 when it holds none.
+EMSCRIPTEN_KEEPALIVE int pvue_client_recolour ()
+{
+	client.result = &client.frame();
+	return pyra::pvue::recolour_frame( &client.frame(), client.contrast );
+}
+
+
+// Auto over the part of the last view inside a rectangle
+// (pyra::pvue::frame_auto_contrast): points at Low and High, or null.
+EMSCRIPTEN_KEEPALIVE const double *pvue_client_auto ( double x, double y, double width, double height, double mpp )
+{
+	auto contrast = pyra::pvue::Contrast{};
+	if (!pyra::pvue::frame_auto_contrast( client.frames[0], view_rect( x, y, width, height, mpp ), &contrast ))
+		return nullptr;
+	client.window = { contrast.low, contrast.high };
+	return client.window.data();
+}
+
+
+// The last view's sample at a position (pyra::pvue::frame_pixel_text).
+EMSCRIPTEN_KEEPALIVE const char *pvue_client_pixel_text ( double x, double y )
+{
+	client.text = pyra::pvue::frame_pixel_text( client.frames[0], x, y );
+	return client.text.c_str();
 }
 
 
@@ -219,18 +275,19 @@ EMSCRIPTEN_KEEPALIVE int pvue_client_decode ( const uint8_t *data, size_t size )
 	layout.height = height;
 	layout.row_stride_bytes = row;
 	layout.capacity_bytes = client.samples.size();
-	client.frame.width = width;
-	client.frame.height = height;
-	client.frame.rgba.resize( size_t( width ) * height * 4 );
+	client.decoded.width = width;
+	client.decoded.height = height;
+	client.decoded.rgba.resize( size_t( width ) * height * 4 );
 //	RGB8 at full range: the conversion copies the samples and sets alpha.
-	pyra::pvue::display_rgba( client.samples.data(), layout, 255.0, client.frame.rgba.data() );
+	pyra::pvue::display_rgba( client.samples.data(), layout, 255.0, client.decoded.rgba.data() );
+	client.result = &client.decoded;
 	return report( PYRA_OK, error );
 }
 
 
-EMSCRIPTEN_KEEPALIVE const unsigned char *pvue_client_pixels () { return client.frame.rgba.data(); }
-EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_width () { return client.frame.width; }
-EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_height () { return client.frame.height; }
+EMSCRIPTEN_KEEPALIVE const unsigned char *pvue_client_pixels () { return client.result->rgba.data(); }
+EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_width () { return client.result->width; }
+EMSCRIPTEN_KEEPALIVE uint32_t pvue_client_height () { return client.result->height; }
 EMSCRIPTEN_KEEPALIVE const char *pvue_client_error () { return client.error.c_str(); }
 
 

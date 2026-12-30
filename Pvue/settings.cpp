@@ -4,6 +4,7 @@
 
 #include "pvue/settings.h"
 #include "pvue/pvue_http.h"
+#include "text_table.h"
 
 #include <algorithm>
 #include <array>
@@ -13,11 +14,6 @@
 namespace pyra::pvue {
 
 namespace {
-
-struct TextEntry {
-	const char *key;
-	const char *text;
-};
 
 // In SettingsText order.
 constexpr auto kTexts = std::array<TextEntry, size_t( SettingsText::Count )>{ {
@@ -58,19 +54,6 @@ constexpr auto kTexts = std::array<TextEntry, size_t( SettingsText::Count )>{ {
 	{ "apply", "Apply" },
 	{ "title", "Settings" },
 } };
-
-
-// A JSON string literal of UTF-8 `text`: quotes and backslashes escaped.
-std::string json_string ( const char *text )
-{
-	auto out = std::string( "\"" );
-	for (const auto *c = text; *c; ++c) {
-		if (*c == '"' || *c == '\\')
-			out += '\\';
-		out += *c;
-	}
-	return out + "\"";
-}
 
 } // namespace
 
@@ -117,12 +100,9 @@ SettingsApply settings_apply ( const CacheChoice &before, const CacheChoice &aft
 
 std::string settings_json ()
 {
-	auto texts = std::string{};
-	for (const auto &entry : kTexts)
-		texts += std::format( "{}{}:{}", texts.empty() ? "" : ",", json_string( entry.key ), json_string( entry.text ) );
-	return std::format( "{{\"texts\":{{{}}},\"tbf_min\":{},\"pbf_min\":{},\"cache_max_mib\":{},"
+	return std::format( "{{\"texts\":{},\"tbf_min\":{},\"pbf_min\":{},\"cache_max_mib\":{},"
 		"\"client_cache_max_mib\":{},\"halo_default\":{},\"halo_max\":{}}}",
-		texts, kCacheTbfMinMiB, kCachePbfMinMiB, kCacheMaxMiB, kClientCacheMaxMiB, kViewHaloDefaultPercent,
+		text_table_json( kTexts ), kCacheTbfMinMiB, kCachePbfMinMiB, kCacheMaxMiB, kClientCacheMaxMiB, kViewHaloDefaultPercent,
 		kViewHaloMaxPercent );
 }
 

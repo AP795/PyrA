@@ -32,7 +32,8 @@ std::string labels ( const pyra::pvue::ViewList &list )
 {
 	auto text = std::string{};
 	for (const auto &entry : list.entries)
-		text += entry.key + "=" + entry.label + "; ";
+		text += entry.key + "=" + list.channels.at( entry.channel_index ).label + " · " +
+			pyra::pvue::z_label( entry.z, entry.z_is_index ) + "; ";
 	return text;
 }
 
@@ -61,7 +62,7 @@ void test_view_entries_composite_at_default_z_of_other_channel ()
 	const auto planes = std::vector<PlaneDesc>{ gray( "R", 0 ), gray( "G", 0 ), gray( "B", 0 ), gray( "R", 1.5 ),
 		gray( "G", 1.5 ), gray( "B", 1.5 ), gray( "DAPI", 1.5 ) };
 	const auto list = pyra::pvue::view_entries( planes, false, 6 );
-	require( list.preferred == 1 && list.entries[1].label == "Colour (R, G, B) · Z 1.5 µm",
+	require( list.preferred == 1 && list.entries[1].display && list.entries[1].z == 1.5,
 		std::format( "preferred {} of {}", list.preferred, labels( list ) ) );
 }
 
@@ -95,6 +96,56 @@ void test_view_entries_default_out_of_range ()
 }
 
 
+std::string channels ( const pyra::pvue::ViewList &list )
+{
+	auto text = std::string{};
+	for (const auto &channel : list.channels) {
+		text += channel.label + ":";
+		for (const auto entry : channel.entries)
+			text += std::format( " {}", entry );
+		text += "; ";
+	}
+	return text;
+}
+
+
+// Planes come in any order; each channel lists its own by ascending Z.
+void test_view_channels_group_and_sort ()
+{
+	const auto stack = pyra::pvue::view_entries( { gray( "G", 9 ), gray( "DAPI", 2 ), gray( "G", -3 ), gray( "G", 2 ) },
+		false, 0 );
+	require( channels( stack ) == "G: 2 3 0; DAPI: 1; ", channels( stack ) );
+	const auto colour = pyra::pvue::view_entries( { gray( "R", 0 ), gray( "G", 0 ), gray( "B", 0 ), gray( "", 0 ) },
+		false, 0 );
+	require( channels( colour ) == "Colour (R, G, B): 0; R: 1; G: 2; B: 3; Default: 4; ", channels( colour ) );
+	require( pyra::pvue::view_entries( { gray( "", 0 ), gray( "", 2 ) }, false, 0 ).channels.size() == 1,
+		"an unnamed stack is not one channel" );
+}
+
+
+void test_entry_in_channel_keeps_focus ()
+{
+	using pyra::pvue::entry_in_channel;
+	const auto list = pyra::pvue::view_entries( { gray( "A", 0 ), gray( "A", 2 ), gray( "A", 7 ), gray( "B", 0 ),
+		gray( "B", 4 ), gray( "B", 8 ), gray( "C", 0 ) }, false, 0 );
+	require( entry_in_channel( list, 2, 1 ) == 5 && entry_in_channel( list, 0, 1 ) == 3, "not the nearest Z" );
+	require( entry_in_channel( list, 1, 1 ) == 3, "of two equally near positions, not the lower" );
+	require( entry_in_channel( list, 2, 2 ) == 6 && entry_in_channel( list, 2, 0 ) == 2, "the focus was not kept" );
+}
+
+
+// Positions known only by the plane's index cannot be compared between
+// channels: the same step of the stack is.
+void test_entry_in_channel_index_only_positions ()
+{
+	const auto list = pyra::pvue::view_entries( { gray( "A", kNoZ ), gray( "A", kNoZ ), gray( "A", kNoZ ),
+		gray( "B", kNoZ ), gray( "B", kNoZ ) }, false, 0 );
+	require( pyra::pvue::entry_in_channel( list, 1, 1 ) == 4 && pyra::pvue::entry_in_channel( list, 3, 0 ) == 0,
+		"not the same step of the stack" );
+	require( pyra::pvue::entry_in_channel( list, 2, 1 ) == 4, "a step past the stack is not its last" );
+}
+
+
 void test_z_label_forms ()
 {
 	require( pyra::pvue::z_label( 2, false ) == "Z 2 µm" && pyra::pvue::z_label( -0.25, false ) == "Z -0.25 µm" &&
@@ -114,6 +165,9 @@ bool run_view_entries_tests ()
 	passed &= run_case( "test_view_entries_index_only_positions", test_view_entries_index_only_positions );
 	passed &= run_case( "test_view_entries_gallery_has_no_composite", test_view_entries_gallery_has_no_composite );
 	passed &= run_case( "test_view_entries_default_out_of_range", test_view_entries_default_out_of_range );
+	passed &= run_case( "test_view_channels_group_and_sort", test_view_channels_group_and_sort );
+	passed &= run_case( "test_entry_in_channel_keeps_focus", test_entry_in_channel_keeps_focus );
+	passed &= run_case( "test_entry_in_channel_index_only_positions", test_entry_in_channel_index_only_positions );
 	passed &= run_case( "test_z_label_forms", test_z_label_forms );
 	return passed;
 }

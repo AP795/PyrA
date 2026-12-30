@@ -26,6 +26,11 @@ interface PvueView extends PvueRect {
 	plane: number;
 	display?: boolean;
 	icc?: boolean;
+	// Absent: the default contrast.
+	contrast?: PvueContrast;
+	// Only the contrast differs from the frame shown (Pvue.recolourRequest): the
+	// renderer that holds that frame colours it again.
+	recolour?: boolean;
 	halo?: number;
 	// Set by PvueClient.send.
 	id?: number;
@@ -123,6 +128,41 @@ interface PvueSettingsRules {
 		resetDecoded: boolean | number, slideOpen: boolean): PvueSettingsApply;
 }
 
+// contrast.h Contrast: low and high are fractions of the full range.
+interface PvueContrast {
+	low: number;
+	high: number;
+	gamma: number;
+}
+
+// contrast.h ContrastScale: how a view's Low and High controls read.
+interface PvueContrastScale {
+	steps: number;
+	percent: boolean;
+}
+
+// contrast.cpp contrast_json.
+interface PvueContrastLimits {
+	texts: Record<string, string>;
+	gamma_steps: number;
+	gamma_scale: number;
+	gamma_stops: number[];
+	gamma_stick_steps: number;
+	overview_delay_ms: number;
+}
+
+interface PvueContrastRules {
+	limits: PvueContrastLimits;
+	neutral(): PvueContrast;
+	step(fraction: number, steps: number): number;
+	withLow(contrast: PvueContrast, to: number, steps: number): PvueContrast;
+	withHigh(contrast: PvueContrast, to: number, steps: number): PvueContrast;
+	withGamma(contrast: PvueContrast, to: number, dragged: boolean): PvueContrast;
+	gammaStep(gamma: number): number;
+	text(at: number, scale: PvueContrastScale): string;
+	gammaText(gamma: number): string;
+}
+
 // pvue_settings.js dialog layout.
 interface PvueSettingsField {
 	id: string;
@@ -193,6 +233,9 @@ type PvueWorkerTask =
 		pbfMiB: number; topology?: number; threads?: number; bitmaps?: boolean}
 	| {type: 'render' | 'server'; request: PvueView}
 	| {type: 'cache'}
+	// Answered from the held view, by `id`.
+	| {type: 'auto'; id: number; request: PvueView}
+	| {type: 'pixel'; id: number; request: PvueView; x: number; y: number}
 	| {type: 'clear'; caches: number};
 
 // A rendered frame: an ImageBitmap where the worker has WebGL2, else RGBA8 pixels.
@@ -233,6 +276,8 @@ type PvueWorkerReply =
 	| {type: 'opened'; generation: number; composites: PvueComposite[]; bitmap?: undefined}
 	| PvueErrorMessage
 	| ({type: 'cache'; generation: number; bitmap?: undefined} & PvueCacheUsage)
+	| {type: 'auto'; generation: number; id: number; contrast: PvueContrast | null; bitmap?: undefined}
+	| {type: 'pixel'; generation: number; id: number; text: string; bitmap?: undefined}
 	| {type: 'clear-failed'; generation: number; message: string; bitmap?: undefined}
 	| PvueFrameMessage;
 
@@ -289,10 +334,14 @@ interface PvueApi {
 		{source: Omit<PvueRect, 'mpp'>; target: Omit<PvueRect, 'mpp'>} | null;
 	placedRect(frame: PvueRect, view: PvueRect): Omit<PvueRect, 'mpp'>;
 	settingsRules(limits: PvueSettingsLimits): PvueSettingsRules;
+	contrastRules(limits: PvueContrastLimits): PvueContrastRules;
+	sameContrast(a: PvueContrast | undefined, b: PvueContrast | undefined): boolean;
 	coversView(frame: {complete?: boolean; request?: PvueView} | null | undefined, view: PvueView): boolean;
 	servesView(prepared: PvueView | null | undefined, view: PvueView, halo: number): boolean;
 	needsRender(frame: {complete?: boolean; request?: PvueView} | null | undefined,
 		inflight: PvueView | null | undefined, view: PvueView, halo: number): boolean;
+	recolourRequest(frame: {complete?: boolean; request?: PvueView} | null | undefined, view: PvueView,
+		halo: number): PvueView | null;
 	nav(limits: PvueNavLimits): PvueNav;
 	wheelNotches(event: {deltaMode: number; deltaY: number}): number;
 	zoomText(nativeMpp: number, mpp: number): string;
@@ -330,6 +379,8 @@ interface PvueClientInstance {
 	usable(request: PvueView): boolean;
 	decodes(request: PvueView): boolean;
 	clear(caches: number): void;
+	autoContrast(view: PvueView): Promise<PvueContrast | null>;
+	pixelText(view: PvueView, x: number, y: number): Promise<string>;
 	cacheUsage(): void;
 	send(request: PvueView, type?: 'render' | 'server', lane?: PvueLane): void;
 }
@@ -373,6 +424,10 @@ interface PvueClientModule {
 		icc: number): number;
 	_pvue_client_render_display(reference: number, x: number, y: number, width: number, height: number, mpp: number,
 		icc: number): number;
+	_pvue_client_target?(overview: number, low: number, high: number, gamma: number): void;
+	_pvue_client_recolour?(): number;
+	_pvue_client_auto?(x: number, y: number, width: number, height: number, mpp: number): number;
+	_pvue_client_pixel_text?(x: number, y: number): number;
 	_pvue_client_icc_supported?(): number;
 	_pvue_client_decode(data: number, size: number): number;
 	_pvue_client_pixels(): number;

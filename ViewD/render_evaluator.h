@@ -5,12 +5,15 @@
 #pragma once
 
 #include "viewer_recording.h"
+#include "pvue/contrast.h"
 #include "pvue/pvue_view.h"
 #include "pvue/recording.h"
 #include "pvue/view_compose.h"
+#include "pvue/view_entries.h"
 #include "pvue/view_frame.h"
 
 #include <QImage>
+#include <QPointF>
 #include <QRectF>
 #include <QSize>
 #include <QString>
@@ -53,7 +56,8 @@ bool view_request_needs_refresh ( const RenderRequest &prepared, const RenderReq
 struct OpenInfo {
 	QString error;
 	QString metadata;
-	std::vector<PlaneInfo> planes;
+	std::vector<PlaneInfo> planes;		// one per entry of `views`
+	pyra::pvue::ViewList views;
 	QString backend;
 	double open_ms = 0;
 	std::size_t recorded = 0;
@@ -70,6 +74,15 @@ struct RenderResult {
 	QString error;
 	double render_ms = 0.0;
 	bool incomplete = false;
+	pyra::pvue::Contrast contrast;		// the image's
+};
+
+// The slide's label, or else its macro (pyra_get_label_image); a null image when
+// it has neither.
+struct SlideLabel {
+	QImage image;
+	bool macro = false;
+	QString error;
 };
 
 // Pvue's timing summary (recording.h), which ViewW's replay report uses too.
@@ -77,6 +90,8 @@ using pyra::pvue::TimingStats;
 using pyra::pvue::summarize_timings;
 QString reader_settings_text ( const pyra_context_options &options );
 QString cache_report_text ( const pyra_context_options &options, const pyra_context_stats &stats );
+// Statistics of a context whose cache lookups are not known.
+pyra_context_stats unknown_lookups ();
 
 struct ReplayReport {
 	QString error;
@@ -84,8 +99,7 @@ struct ReplayReport {
 	QString backend;
 	double open_ms = 0;
 	TimingStats timing;
-	pyra_context_stats cache = { sizeof( pyra_context_stats ), 0, 0, 0, 0, 0, 0, 0,
-		PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE, PYRA_STAT_UNAVAILABLE };
+	pyra_context_stats cache = unknown_lookups();
 	std::size_t recorded = 0;
 	QString recorded_on;
 	std::size_t failed = 0;
@@ -102,7 +116,9 @@ struct ReplayReport {
 // The GUI dispatches every method except cancel_replay on one worker thread.
 // Record/Stop are ordered with render calls on that same thread. Views render
 // through Pvue (pyra::pvue::render_display), the display path ViewW shares; the
-// plane list starts with the slide's colour composites.
+// plane list starts with the slide's colour composites. The last view and the last
+// overview keep their samples (pyra::pvue::Frame), each in a frame of its own:
+// contrast, Auto and the pixel value work on them without reading the slide.
 class RenderEvaluator {
 public:
 	explicit RenderEvaluator ( pyra_backend backend = PYRA_BACKEND_NATIVE );
@@ -112,8 +128,18 @@ public:
 	RenderEvaluator &operator= ( const RenderEvaluator & ) = delete;
 	OpenInfo open ( const QString &path, pyra_backend backend = PYRA_BACKEND_NATIVE );
 	OpenInfo open ( const QString &path, const pyra_context_options &options );
-	RenderResult render ( const RenderRequest &request, bool display = true );
-	RenderResult overview ( const PlaneSelection &plane );
+	RenderResult render ( const RenderRequest &request, bool display = true, const pyra::pvue::Contrast &contrast = {} );
+	RenderResult overview ( const PlaneSelection &plane, const pyra::pvue::Contrast &contrast = {} );
+// The held view or overview under another contrast. No image, and no error, when
+// the held samples are not those of `shown` (`plane`): it is to be rendered.
+	RenderResult recolour ( const RenderRequest &shown, const pyra::pvue::Contrast &contrast );
+	RenderResult recolour_overview ( const PlaneSelection &plane, const pyra::pvue::Contrast &contrast );
+// Auto over the part of the held view inside `visible`; false when it cannot tell
+// (pyra::pvue::frame_auto_contrast).
+	bool auto_contrast ( const RenderRequest &visible, pyra::pvue::Contrast *contrast ) const;
+// The held view's sample at a position of its plane (pyra::pvue::frame_pixel_text).
+	QString pixel_text ( const PlaneSelection &plane, QPointF metric ) const;
+	SlideLabel label () const;
 	void set_apply_icc ( bool enabled ) { apply_icc_ = enabled; }
 	void record ();
 	std::size_t stop ();
@@ -132,10 +158,17 @@ public:
 	const QString &recording_mismatch () const { return mismatch_; }
 
 private:
-	enum class RenderPurpose { Viewport, Overview };
+	enum class RenderPurpose { Viewport, Overview, Replay };
+// A frame and the request its samples answer; none after a failed render.
+	struct HeldFrame {
+		pyra::pvue::Frame frame;
+		std::optional<RenderRequest> request;
+	};
 	OpenInfo load ( const QString &path );
 	void add_colour_planes ( OpenInfo *info ) const;
-	RenderResult render_frame ( const RenderRequest &request, bool display, RenderPurpose purpose );
+	RenderResult render_frame ( const RenderRequest &request, bool display, RenderPurpose purpose,
+		const pyra::pvue::Contrast &contrast, HeldFrame *held );
+	RenderResult recolour_held ( HeldFrame *held, const pyra::pvue::Contrast &contrast );
 
 	pyra_context *context_ = nullptr;
 	pyra_context_options options_ = reader_options();
@@ -144,7 +177,8 @@ private:
 	std::vector<pyra::pvue::PlaneDesc> descs_;	// the planes as Pvue's display rule sees them
 	bool gallery_ = false;
 	bool apply_icc_ = false;
-	pyra::pvue::Frame frame_;					// render scratch, reused on the worker thread
+	HeldFrame view_;							// buffers reused on the worker thread
+	HeldFrame overview_;
 	std::vector<RenderRequest> recorded_;
 	std::vector<PlaneInfo> recorded_planes_;	// the planes at Record time
 	QString recorded_source_;					// the slide recorded on

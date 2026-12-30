@@ -22,10 +22,11 @@ headers supply the composition rule (`compose_rgb_from_channels`,
 |---|---|
 | Display rule | `view_compose.h/.cpp`, `display_rgba.h` |
 | Analysis-plane display (window, gamma, palette, superposition) | `plane_display.h/.cpp` |
+| Contrast, Auto, their texts | `contrast.h/.cpp` |
 | View limits and defaults | `pvue_view.h` |
 | Frame rules (halo, halo retry, coverage, overview) | `view_frame.h/.cpp` |
 | Navigation, minimap mapping, readouts | `view_nav.h/.cpp` |
-| Plane list | `view_entries.h/.cpp` |
+| Plane list, its channels and the focus kept between them | `view_entries.h/.cpp` |
 | Cache use and its panel text | `pvue_cache.h`, `cache_text.h/.cpp` |
 | Recording, fit rule, replay report | `recording.h/.cpp` |
 | Synthetic-slide codecs | `synthetic_codecs.h` |
@@ -40,17 +41,20 @@ headers supply the composition rule (`compose_rgb_from_channels`,
 ViewD and ViewW behave alike because what they share lives here once. ViewD
 calls it in C++. ViewW gets it one of two ways:
 
-- **From its server, as data:** the plane list with its labels
-  (`view_entries`, `/api/open` "views"), the view limits (`pvue_view.h`), the
+- **From its server, as data:** the plane list, its channels and
+  the entry each shows at a given focus (`view_entries`, `entry_in_channel`,
+  `/api/open` "views", "channels"), the view limits (`pvue_view.h`), the
   navigation limits (`view_nav.h`, `/api/state` "nav"), the recording fit and
-  the replay report (`recording`, `/api/recording/*`).
+  the replay report (`recording`, `/api/recording/*`), the texts and limits of the
+  contrast controls (`contrast.h`, `/api/state` "contrast").
 - **As a JS twin in `web/pvue_view.js`,** for maths that runs on every pointer
   event, with or without the client: the frame rules (`Pvue.haloRequest`,
   `coversRect`, `servesRect`, `haloRetry`, `viewRequest`, `overviewRect`), navigation (`Pvue.nav`), the
   readouts (`zoomText`, `resolutionText`, `positionText`) and the cache panel's
-  text (`cacheText`, `cacheTitle`, `levelText`). Each twin is locked to its C++
+  text (`cacheText`, `cacheTitle`, `levelText`), and the contrast controls
+  (`contrastRules`, `recolourRequest`). Each twin is locked to its C++
   by one case file in `tests/vectors/` (`view_frame.txt`, `view_nav.txt`,
-  `cache_text.txt`), which both `pyra_pvue` and `pyra_pvue_view` check: a case
+  `cache_text.txt`, `contrast.txt`), which both `pyra_pvue` and `pyra_pvue_view` check: a case
   states its input and the exact result, so a change to one side fails the
   other's suite. The slide report keeps its reference sequence the same way.
 
@@ -144,6 +148,40 @@ grey planes and channel composites display as before. To leave it out, build
 with `-DPYRA_PVUE_WITH_ICC=OFF`. See [ICC display](../docs/icc-display.md) for
 where profiles come from, how the conversion works and what it excludes.
 
+## Contrast and pixel value
+
+A `Frame` keeps the native samples of its last render and what they are (its
+`content`). Two tools use them, without reading a tile again:
+
+- **Contrast** (`contrast.h`). A `Contrast` is a low and a high end, as fractions
+  of the plane's full range, and a gamma: below 1 brightens, above 1 darkens.
+  `render_plane` and `render_display` take one, and `recolour_frame` gives the
+  held samples another, with the pixels a fresh render would give. The default
+  contrast takes the plain display path, so its output is that path's to the byte.
+  - A dragged Gamma control sticks at 0.45, 1 and 2.22 (1/0.45). Keys pass these
+    stops one step at a time, and each stop's own step gives its exact value.
+  - A colour composite has one contrast for its three channels.
+  - With an embedded ICC profile, the contrast is applied to the profile's sRGB
+    output, not to the samples the profile reads.
+  - `ContrastScale` says what the controls show: sample values for one plane, %
+    for a composite (`ViewEntry::contrast`).
+  - **Auto** (`frame_auto_contrast`) fits low and high to the samples of the
+    visible part of the slide. It leaves out 0.1 % at each end, so a hot pixel or a
+    dust speck does not set them, and uses one window for R, G and B, which keeps
+    the colour balance.
+- **Pixel value** (`frame_pixel_text`): `x 12034, y 8551 · 1874`, or `R 201 G 187
+  B 214`: the native pixel at a position and its raw sample, before contrast and
+  ICC. Zoomed out, the sample is the displayed resolution's, marked `≈`. The text
+  is empty off the slide and while the frame misses tiles.
+
+A viewer keeps one frame for its view and another for its overview, so that an
+overview does not replace the samples being read. A frame borrows its slide's
+ICC profile: drop it before closing the slide.
+
+A viewer keeps a contrast per channel or composite while the slide is open. The
+overview follows after `kContrastOverviewDelayMs` without a change. Contrast is
+not recorded, and a replay runs at the default one, so its timings compare.
+
 ## Serving the client
 
 A server feeds the client with two routes of its own naming and the constants
@@ -215,6 +253,14 @@ client.send({epoch, generation, plane, display: true, x, y, width, height, mpp})
   (older than the one shown, or of a closed slide) has its bitmap closed.
 - A request with `icc: true` asks Pvue to apply the embedded RGB profile. Both
   HTTP fallback paths send the request as `icc=1` to the render route.
+- A request's `contrast` (`{low, high, gamma}`, the default when absent) is
+  applied by whichever side renders it. `Pvue.recolourRequest(frame, view, halo)`
+  gives the request for a view that differs from the shown frame by its contrast
+  only: with its `recolour: true`, the side holding that very view colours it
+  again without a tile.
+- `autoContrast(view)` and `pixelText(view, x, y)` ask the samples of the view the
+  browser rendered last; they resolve to null and to '' when it holds none of that
+  plane. A frame the server rendered is asked of the server instead.
 - Requests travel in lanes (`send(request, 'render', 'overview')` for a minimap):
   a newer request supersedes an older one of its lane between passes, and passes
   of different lanes never overlap. A new slide open cancels the prior slide's

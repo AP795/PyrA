@@ -33,6 +33,7 @@ typedef int32_t pyra_status;
 typedef uint32_t pyra_pixel_format;
 typedef uint32_t pyra_backend;
 typedef uint32_t pyra_cache_topology;
+typedef uint32_t pyra_label_kind;
 
 enum {
 	PYRA_BACKEND_NATIVE = 0,
@@ -79,6 +80,13 @@ enum {
 	PYRA_PIXEL_GRAY8 = 3,
 	PYRA_PIXEL_GRAY16 = 4,
 	PYRA_PIXEL_FLOAT32 = 5
+};
+
+// What pyra_get_label_image found.
+enum {
+	PYRA_LABEL_NONE = 0,
+	PYRA_LABEL_LABEL = 1,
+	PYRA_LABEL_MACRO = 2
 };
 
 typedef struct pyra_error {
@@ -395,6 +403,13 @@ PYRA_API pyra_status pyra_get_property_count ( pyra_wsi *wsi,
 	uint32_t *count, pyra_error *error );
 PYRA_API pyra_status pyra_get_property ( pyra_wsi *wsi, uint32_t index,
 	pyra_property *property, pyra_error *error );
+// The picture of the slide's label, top-down RGB8 as stored in the file: the
+// label itself, or else the whole-slide macro, which shows the label too; `kind`
+// tells which. A slide with neither is OK with PYRA_LABEL_NONE and a zero size,
+// and so is a remote slide. A null destination only asks for the size and the
+// kind; otherwise the destination must be RGB8 and hold the whole image.
+PYRA_API pyra_status pyra_get_label_image ( pyra_wsi *wsi, const pyra_image_buffer *destination,
+	uint32_t *width, uint32_t *height, pyra_label_kind *kind, pyra_error *error );
 
 // Dimensions are ceil(rectangle extent / mpp), snapping ratios within 1e-9
 // relative error of an integer to that integer. Layout and rendering agree.

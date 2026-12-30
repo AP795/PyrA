@@ -766,7 +766,8 @@ pyra_status pyra_get_cache_usage ( pyra_wsi *wsi, int32_t level_index,
 		require( level_index >= -1 && ( level_index < 0 || size_t( level_index ) < pyramid.levels.size() ),
 			"Cache level index is out of range" );
 		const auto selected = level_index >= 0 ? level_index : pyramid.stats.last_render_level;
-		auto result = pyra_cache_usage{ sizeof( pyra_cache_usage ) };
+		auto result = pyra_cache_usage{};
+		result.struct_size = sizeof( result );
 		result.topology = wsi->context_->options_.cache_topology;
 		result.level_index = selected;
 		result.synthetic_level = selected >= 0 && pyramid.levels[selected].synthetic;
@@ -1222,5 +1223,37 @@ pyra_status pyra_decode_image ( const void *data, size_t size, const pyra_image_
 				std::memcpy( const_cast<unsigned char *>( rows ) + size_t( y ) * destination->row_stride_bytes, image.rowp( y ),
 					size_t( image.w ) * sizeof( Pixel ) );
 		} );
+	} );
+}
+
+
+pyra_status pyra_get_label_image ( pyra_wsi *wsi, const pyra_image_buffer *destination, uint32_t *width,
+	uint32_t *height, pyra_label_kind *kind, pyra_error *error )
+{
+	return api_call( error, [&] {
+		require( wsi && width && height && kind, "Slide, label size and kind outputs are required" );
+		if (destination)
+			require( destination->struct_size >= sizeof( *destination ) && destination->pixel_format == PYRA_PIXEL_RGB8,
+				"The label destination must be an RGB8 image buffer" );
+		auto guard = std::scoped_lock( wsi->context_->mutex_ );
+		const auto &state = *wsi->state_;
+		const auto *image = state.openslide_ ? nullptr : &priml::label_image( state.pyramid_ );
+		if (state.openslide_)
+			state.openslide_->label_size( width, height, kind );
+		else {
+			*width = image->is_set() ? uint32_t( image->w ) : 0;
+			*height = image->is_set() ? uint32_t( image->h ) : 0;
+			*kind = !image->is_set() ? PYRA_LABEL_NONE
+				: image == &priml::aux_image( state.pyramid_, priml::kAuxMacro ) ? PYRA_LABEL_MACRO : PYRA_LABEL_LABEL;
+		}
+		if (!destination || *kind == PYRA_LABEL_NONE)
+			return;
+		auto *rows = const_cast<unsigned char *>( checked_rows<priml::Rgb8>( *destination, *width, *height ) );
+		if (state.openslide_)
+			state.openslide_->read_label( rows, destination->row_stride_bytes );
+		else
+			for (auto y = 0; y < image->h; ++y)
+				std::memcpy( rows + size_t( y ) * destination->row_stride_bytes, image->rowp( y ),
+					size_t( image->w ) * sizeof( priml::Rgb8 ) );
 	} );
 }

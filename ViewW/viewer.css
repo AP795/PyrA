@@ -46,7 +46,7 @@ aside { background: #1b232b; border-left: 1px solid var(--line); overflow: auto;
 .panel { padding: 20px; border-bottom: 1px solid var(--line); }
 h2 { text-transform: uppercase; letter-spacing: 1.8px; font-size: 10px; color: #a3b3bf; margin: 0 0 16px; font-weight: 650; }
 .navigator { display: flex; gap: 8px; height: clamp(158px, calc(var(--side-width, 360px) / 2), 480px); margin-bottom: 18px; }
-#plane { margin-bottom: 12px; }
+#channel { margin-bottom: 12px; }
 #minimap { display: block; flex: 1; min-width: 0; width: 100%; height: 100%; background: #11171d; border: 1px solid var(--line); border-radius: 4px; touch-action: none; cursor: crosshair; }
 #z-control { display: flex; flex-direction: column; align-items: center; }
 #z-control[hidden] { display: none; }
@@ -58,6 +58,14 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 11px; font-size: 12px;
 dt { color: var(--muted); } dd { margin: 0; font-family: ui-monospace, monospace; }
 .hint { color: var(--muted); font-size: 11px; line-height: 1.65; }
 .metadata { border-bottom: 0; }
+.contrast { display: grid; grid-template-columns: auto minmax(0,1fr) minmax(5.5em,auto); align-items: center; gap: 8px 10px; }
+.contrast-heading { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.contrast-heading h2 { margin: 0 auto 0 0; }
+.contrast-heading button { padding: 4px 10px; font-size: 11px; }
+.contrast label { margin: 0; }
+.contrast input { padding: 0; accent-color: var(--accent); }
+.contrast output { font: 12px ui-monospace, monospace; text-align: right; white-space: nowrap; }
+.slide-label { display: block; max-width: 100%; max-height: 260px; margin: 0 auto; }
 .property { margin-bottom: 13px; overflow-wrap: anywhere; }
 .property-name { font-size: 10px; color: var(--muted); margin-bottom: 4px; }
 .property-value { font-size: 12px; line-height: 1.5; }
@@ -65,7 +73,8 @@ footer { display: flex; justify-content: space-between; align-items: center; pad
 footer > div { min-width: 0; }
 #status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #recording-status { color: #ffb7a6; overflow-wrap: anywhere; padding-bottom: 4px; }
-#position { font-family: ui-monospace, monospace; white-space: nowrap; }
+#position, #pixel { font-family: ui-monospace, monospace; white-space: nowrap; }
+#pixel { margin: 0 12px 0 auto; }
 dialog { color: #dce3e9; background: #1b232b; border: 1px solid #4c5e6c; border-radius: 12px; width: min(660px, 94vw); padding: 26px; max-height: 95dvh; overflow: auto; box-shadow: 0 24px 100px #0008; }
 dialog::backdrop { background: #070d15b8; backdrop-filter: blur(4px); }
 .dialog-heading { display: flex; justify-content: space-between; align-items: center; }

@@ -197,6 +197,15 @@ compression tags are checked while opening; codecs discovered from tile payloads
 while rendering. An unsupported render leaves the destination unchanged.
 Ordinary I/O or corrupt-payload failures retain the incomplete-image contract.
 
+`pyra_get_label_image` returns the picture of the slide's label as top-down
+RGB8, as stored in the file: the label itself, or else the whole-slide macro,
+which shows the label too. `kind` tells which: `PYRA_LABEL_LABEL`,
+`PYRA_LABEL_MACRO`, or `PYRA_LABEL_NONE` with a zero size when the slide has
+neither. Ask with a null destination for the size first, then pass an RGB8
+buffer of that size. The image is not rotated. Through OpenSlide it is the
+associated image `label` or `macro`. The geometry of a slide served to a
+browser does not hold it, so a remote slide has none.
+
 ## Ordinary TIFF images and IPX file-sets: galleries
 
 `pyra_open` does not open a bare `.tif`, `.tiff` or `.ipx`. A directory of them

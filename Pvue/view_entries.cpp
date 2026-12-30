@@ -6,15 +6,15 @@
 
 #include "pvue/pvue_view.h"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 
 namespace pyra::pvue {
 namespace {
 
-// The name of an unnamed plane in the list.
+// The name of an unnamed channel in the list.
 constexpr auto kUnnamedChannel = "Default";
-constexpr auto kLabelSeparator = " · ";
 
 bool same_position ( double a, double b )
 {
@@ -29,11 +29,31 @@ ViewEntry plane_entry ( const PlaneDesc &plane, uint32_t index )
 	entry.reference = index;
 	entry.channel = plane.channel;
 	entry.icc_available = plane.icc_available;
+	entry.contrast = contrast_scale( plane.format, plane.range, false );
 	entry.z_is_index = std::isnan( plane.z );
 	entry.z = entry.z_is_index ? double( index ) : plane.z;
-	entry.label = ( entry.channel.empty() ? std::string( kUnnamedChannel ) : entry.channel ) + kLabelSeparator +
-		z_label( entry.z, entry.z_is_index );
 	return entry;
+}
+
+
+// Fills `channels` from the entries: a composite and a plane never share one.
+void group_channels ( ViewList *list )
+{
+	for (auto i = std::size_t{ 0 }; i < list->entries.size(); ++i) {
+		auto &entry = list->entries[i];
+		const auto found = std::find_if( list->channels.begin(), list->channels.end(), [&] ( const ViewChannel &channel ) {
+			const auto &first = list->entries[channel.entries.front()];
+			return first.channel == entry.channel && first.display == entry.display;
+		} );
+		entry.channel_index = std::size_t( found - list->channels.begin() );
+		if (found == list->channels.end())
+			list->channels.push_back( { entry.channel.empty() ? std::string( kUnnamedChannel ) : entry.channel, {} } );
+		list->channels[entry.channel_index].entries.push_back( i );
+	}
+	for (auto &channel : list->channels)
+		std::stable_sort( channel.entries.begin(), channel.entries.end(), [&] ( std::size_t a, std::size_t b ) {
+			return list->entries[a].z < list->entries[b].z;
+		} );
 }
 
 } // namespace
@@ -56,8 +76,8 @@ ViewList view_entries ( const std::vector<PlaneDesc> &planes, bool gallery, uint
 		entry.key = "display:" + entry.key;
 		entry.display = true;
 		entry.icc_available = false;
+		entry.contrast = contrast_scale( planes[reference].format, planes[reference].range, true );
 		entry.channel = kColourChannel;
-		entry.label = std::string( kColourChannel ) + kLabelSeparator + z_label( entry.z, entry.z_is_index );
 		if (preferred == std::size_t( -1 ) && !planes.empty() &&
 			same_position( planes[reference].z, planes[fallback].z ))
 			preferred = list.entries.size();
@@ -70,7 +90,28 @@ ViewList view_entries ( const std::vector<PlaneDesc> &planes, bool gallery, uint
 		list.preferred = preferred;
 	else
 		list.preferred = composites > 0 ? 0 : composites + fallback;
+	group_channels( &list );
 	return list;
+}
+
+
+std::size_t entry_in_channel ( const ViewList &list, std::size_t entry, std::size_t channel )
+{
+	const auto &focus = list.entries.at( entry );
+	const auto &choices = list.channels.at( channel ).entries;
+	if (focus.channel_index == channel)
+		return entry;
+	const auto indexed = focus.z_is_index || std::any_of( choices.begin(), choices.end(), [&list] ( std::size_t i ) {
+		return list.entries[i].z_is_index;
+	} );
+	if (indexed) {
+		const auto &stack = list.channels[focus.channel_index].entries;
+		const auto step = std::size_t( std::find( stack.begin(), stack.end(), entry ) - stack.begin() );
+		return choices[std::min( step, choices.size() - 1 )];
+	}
+	return *std::min_element( choices.begin(), choices.end(), [&] ( std::size_t a, std::size_t b ) {
+		return std::abs( list.entries[a].z - focus.z ) < std::abs( list.entries[b].z - focus.z );
+	} );
 }
 
 } // namespace pyra::pvue

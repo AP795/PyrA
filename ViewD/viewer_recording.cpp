@@ -159,7 +159,8 @@ QString recording_fits ( const ViewerRecording &recording, const std::vector<Pla
 		return pyra::pvue::RecordedPlane{ plane.plane.channel.toStdString(), plane.plane.zlevel, plane.plane.display,
 			plane.z_is_index, plane.bounds.x(), plane.bounds.y(), plane.bounds.width(), plane.bounds.height() };
 	};
-	auto recorded = pyra::pvue::Recording{ recording.source.toStdString() };
+	auto recorded = pyra::pvue::Recording{};
+	recorded.source = recording.source.toStdString();
 	for (const auto &plane : recording.planes)
 		recorded.planes.push_back( plane_of( plane ) );
 	for (const auto &request : recording.requests)

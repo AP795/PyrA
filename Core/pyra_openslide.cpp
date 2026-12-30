@@ -31,6 +31,8 @@ namespace {
 // Bound staging independently of the WSI dimensions, including single-level
 // slides viewed at very coarse resolution. Output storage has the C API limit.
 constexpr auto kReadEdge = 2048;
+// A label or macro larger than this is taken for damaged metadata.
+constexpr auto kMaxLabelEdge = int64_t{ 16384 };
 constexpr auto kMinimumVersion = std::array{ 4, 0, 1 };
 //
 // OpenSlide decodes on the calling thread, tile after tile, but reads of one
@@ -123,7 +125,7 @@ struct Scratch {
 class Reader final : public OpenSlideReader {
 public:
 	Reader ( const std::string &path, openslide_cache_t *cache, priml::DecodePool &pool, unsigned threads )
-		: slide_( openslide_open( path.c_str() ) ), pool_( pool ), threads_( std::max( 1u, threads ) )
+		: path_( path ), slide_( openslide_open( path.c_str() ) ), pool_( pool ), threads_( std::max( 1u, threads ) )
 	{
 		require( slide_ != nullptr, "OpenSlide does not support this source", PYRA_UNSUPPORTED );
 		check_slide( slide_.get() );
@@ -171,6 +173,7 @@ public:
 			band_rows_.push_back( tile_rows > 0
 				? ( kBandRows + tile_rows - 1 ) / tile_rows * tile_rows : kBandRows );
 		}
+		find_label();
 		check_slide( slide_.get() );
 	}
 
@@ -179,12 +182,16 @@ public:
 	const std::vector<uint8_t> &icc_profile () const override { return icc_profile_; }
 	const unsigned char *render ( const pyra_image_request &request,
 		const pyra_image_layout &layout, uint8_t *coverage ) override;
+	void label_size ( uint32_t *width, uint32_t *height, pyra_label_kind *kind ) const override;
+	void read_label ( unsigned char *rows, size_t row_stride_bytes ) const override;
 
 private:
+	void find_label ();
 	unsigned char *output ( size_t bytes );
 	void read_band ( const Band &band, int32_t level, double downsample, const SampleAxis &xs,
 		const SampleAxis &ys, size_t stride, unsigned char *output, Scratch &scratch, uint8_t *coverage );
 
+	std::string path_;
 	Slide slide_;
 	priml::DecodePool &pool_;
 	unsigned threads_ = 1;
@@ -194,6 +201,11 @@ private:
 	std::vector<std::pair<std::string, std::string>> properties_;
 	std::vector<uint8_t> icc_profile_;
 	std::vector<int64_t> band_rows_;
+// The associated image pyra_get_label_image shows; an empty name: none.
+	const char *label_name_ = "";
+	pyra_label_kind label_kind_ = PYRA_LABEL_NONE;
+	uint32_t label_width_ = 0;
+	uint32_t label_height_ = 0;
 // Render scratch, reused across calls (renders are serialised by the context
 // mutex): one per worker, and the output, never value-initialised - every
 // output byte is either sampled or explicitly zeroed.
@@ -382,6 +394,56 @@ void Reader::read_band ( const Band &band, int32_t level, double downsample, con
 		}
 		x = x_end;
 	}
+}
+
+
+// The label, or else the macro, among the slide's associated images.
+void Reader::find_label ()
+{
+	struct Candidate {
+		const char *name;
+		pyra_label_kind kind;
+	};
+	for (const auto &candidate : { Candidate{ "label", PYRA_LABEL_LABEL }, Candidate{ "macro", PYRA_LABEL_MACRO } }) {
+		for (auto names = openslide_get_associated_image_names( slide_.get() ); names && *names; ++names) {
+			if (std::string_view( *names ) != candidate.name)
+				continue;
+			auto width = int64_t{};
+			auto height = int64_t{};
+			openslide_get_associated_image_dimensions( slide_.get(), candidate.name, &width, &height );
+			if (width <= 0 || height <= 0 || width > kMaxLabelEdge || height > kMaxLabelEdge)
+				continue;
+			label_name_ = candidate.name;
+			label_kind_ = candidate.kind;
+			label_width_ = uint32_t( width );
+			label_height_ = uint32_t( height );
+			return;
+		}
+	}
+}
+
+
+void Reader::label_size ( uint32_t *width, uint32_t *height, pyra_label_kind *kind ) const
+{
+	*width = label_width_;
+	*height = label_height_;
+	*kind = label_kind_;
+}
+
+
+// Read through a handle of its own: an OpenSlide handle that fails once fails
+// for good, and a damaged label must not take the slide with it.
+void Reader::read_label ( unsigned char *rows, size_t row_stride_bytes ) const
+{
+	const auto slide = Slide( openslide_open( path_.c_str() ) );
+	require( slide != nullptr, "OpenSlide could not reopen the slide for its label", PYRA_IO_ERROR );
+	check_slide( slide.get() );
+	auto pixels = std::make_unique_for_overwrite<uint32_t[]>( size_t( label_width_ ) * label_height_ );
+	openslide_read_associated_image( slide.get(), label_name_, pixels.get() );
+	check_slide( slide.get() );
+	for (auto y = 0u; y < label_height_; ++y)
+		for (auto x = 0u; x < label_width_; ++x)
+			store_rgb( pixels[size_t( y ) * label_width_ + x], rows + y * row_stride_bytes + size_t( x ) * 3 );
 }
 
 

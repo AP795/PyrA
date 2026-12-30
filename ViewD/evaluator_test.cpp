@@ -561,6 +561,82 @@ void test_overview_rejects_missing_plane ( const QString &path )
 }
 
 
+// The view is one grey, 37 give or take the JPEG decoder's rounding: the contrast
+// must move each of these values, or a right answer looks like no change.
+void test_recolour_equals_fresh_render ( const QString &path )
+{
+	const auto contrast = pyra::pvue::Contrast{ 0.1, 0.5, 0.8 };
+	const auto request = pyra::test::RenderRequest{ { 0, 0, 64, 64 }, 1, { "G", 0 } };
+	auto evaluator = pyra::test::RenderEvaluator{};
+	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
+	require( evaluator.recolour( request, contrast ).image.isNull(), "Recoloured before any render" );
+	const auto plain = evaluator.render( request );
+	const auto plain_overview = evaluator.overview( request.plane );
+	const auto recoloured = evaluator.recolour( request, contrast );
+	const auto recoloured_overview = evaluator.recolour_overview( request.plane, contrast );
+	require( !recoloured.image.isNull() && recoloured.contrast == contrast && recoloured.image != plain.image &&
+		recoloured_overview.image != plain_overview.image, "Contrast did not change the image" );
+	auto moved = request;
+	moved.xywh.translate( 1, 0 );
+	require( evaluator.recolour( moved, contrast ).image.isNull(), "Recoloured a view that is not held" );
+	require( evaluator.render( request, true, contrast ).image == recoloured.image &&
+		evaluator.overview( request.plane, contrast ).image == recoloured_overview.image,
+		"Recolouring differs from a render with the contrast" );
+	require( evaluator.recolour( request, {} ).image == plain.image, "Reset did not restore the image" );
+}
+
+
+// Reading the slide would show in the cache figures; the overview and a replay
+// must leave the view's samples alone.
+void test_pixel_text_reads_held_view ( const QString &path )
+{
+	auto evaluator = pyra::test::RenderEvaluator{};
+	require( evaluator.open( path ).error.isEmpty(), "Open failed" );
+	const auto request = pyra::test::RenderRequest{ { 0, 0, 64, 64 }, 1, { "DAPI", 0 } };
+	require( evaluator.pixel_text( request.plane, { 5, 7 } ).isEmpty(), "Pixel text before any render" );
+	evaluator.record();
+	require( evaluator.render( request ).error.isEmpty(), "Render failed" );
+	const auto text = evaluator.pixel_text( request.plane, { 5, 7 } );
+	if (!text.endsWith( QStringLiteral( "2048" ) ))
+		std::cerr << text.toStdString() << '\n';
+	require( text.endsWith( QStringLiteral( "2048" ) ), "Pixel text is not the stored sample" );
+	require( evaluator.stop() == 1, "Render was not recorded once" );
+	require( evaluator.overview( { "G", 2 } ).error.isEmpty(), "Overview failed" );
+	evaluator.prepare_replay();
+	require( evaluator.replay().error.isEmpty(), "Replay failed" );
+	const auto before = evaluator.cache_usage().stats;
+	auto contrast = pyra::pvue::Contrast{};
+	require( evaluator.auto_contrast( request, &contrast ), "Auto found no samples" );
+	for (auto i = 0; i < 10; ++i)
+		require( evaluator.pixel_text( request.plane, { 5, 7 } ) == text, "Overview or replay changed the pixel" );
+	const auto after = evaluator.cache_usage().stats;
+	require( before && after && before->compressed_cache_hits == after->compressed_cache_hits &&
+		before->decoded_cache_hits == after->decoded_cache_hits &&
+		before->decoded_cache_misses == after->decoded_cache_misses, "Reading a pixel counted as a cache access" );
+	require( evaluator.pixel_text( { "G", 0 }, { 5, 7 } ).isEmpty() &&
+		evaluator.pixel_text( request.plane, { -5, 7 } ).isEmpty(), "Pixel text off the plane or its view" );
+}
+
+
+void test_label_macro_and_none ( const QString &directory, const QString &plain )
+{
+	const auto label_of = [] ( const QString &path ) {
+		auto evaluator = pyra::test::RenderEvaluator{};
+		require( evaluator.open( path ).error.isEmpty(), "Cannot open the label fixture" );
+		const auto label = evaluator.label();
+		require( label.error.isEmpty(), "The label failed" );
+		return label;
+	};
+	const auto label = label_of( QDir( directory ).filePath( QStringLiteral( "label.ptf" ) ) );
+	require( label.image.size() == QSize( 60, 40 ) && !label.macro && qBlue( label.image.pixel( 3, 4 ) ) == 11,
+		"The slide's label is wrong" );
+	const auto macro = label_of( QDir( directory ).filePath( QStringLiteral( "macro.ptf" ) ) );
+	require( macro.image.size() == QSize( 150, 50 ) && macro.macro && qBlue( macro.image.pixel( 3, 4 ) ) == 22,
+		"The macro did not stand in for the label" );
+	require( label_of( plain ).image.isNull(), "A slide without a label has one" );
+}
+
+
 void test_prepared_view_coverage_and_limits ()
 {
 	const auto view = pyra::test::RenderRequest{ { 100, 200, 512, 256 }, 0.5, { "G", 0 } };
@@ -871,8 +947,13 @@ int main ( int argc, char **argv )
 		run( "test_replay_cancel_before_first_call", [&] { test_replay_cancel_before_first_call( path ); } );
 		run( "test_render_invalid_request_is_rejected", [&] { test_render_invalid_request_is_rejected( path ); } );
 		run( "test_overview_preserves_recording_and_plane_selection", [&] { test_overview_preserves_recording_and_plane_selection( path ); } );
+		run( "test_recolour_equals_fresh_render", [&] { test_recolour_equals_fresh_render( path ); } );
+		run( "test_label_macro_and_none", [&] {
+			test_label_macro_and_none( QString::fromLocal8Bit( argv[2] ), path );
+		} );
 		run( "test_overview_rejects_missing_plane", [&] { test_overview_rejects_missing_plane( path ); } );
 #if PYRA_TEST_WITH_OPENJPEG
+		run( "test_pixel_text_reads_held_view", [&] { test_pixel_text_reads_held_view( path ); } );
 		run( "test_render_gray16_declared_display_range", [&] { test_render_gray16_declared_display_range( path ); } );
 #endif
 	} catch (const std::exception &error) {

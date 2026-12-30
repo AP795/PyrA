@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "pvue/contrast.h"
 #include "reader_options.h"
 
 #include <QByteArray>
@@ -36,12 +37,12 @@ struct PlaneInfo {
 	PlaneSelection plane;
 	QRectF bounds;
 	float native_mpp = 1.0f;
-	QString label;
 	uint32_t index = 0;
 	pyra_pixel_format pixel_format = 0;
 	double max_sample_value = 1;
 	bool z_is_index = false;
 	bool icc_available = false;
+	pyra::pvue::ContrastScale contrast;	// how the Low and High controls read
 };
 
 // The render requests of one Record, with the planes and the slide they were

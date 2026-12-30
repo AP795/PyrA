@@ -12,11 +12,13 @@ over HTTP on `127.0.0.1`. The browser performs only interaction and display;
 the native library performs image reading and region rendering.
 
 The UI provides image selection beneath a configured directory, metadata,
-channel/Z selection, pan, wheel zoom, Fit, physical-pixel 1:1, and an interactive
+channel and Z selection, pan, wheel zoom, Fit, physical-pixel 1:1, and an interactive
 minimap. A vertical slider to the minimap's right selects the current channel's
 available Z positions, displays Z in micrometres, and preserves pan and zoom.
-It stays synchronized with the Channel/Z selector and hides for single-Z
-channels. It keeps the current frame visible while the next one is rendered.
+It hides for single-Z channels and keeps the current frame visible while the
+next one is rendered. The **Channel** list above the minimap appears when the
+slide has more than one channel. Another channel keeps the view and opens at the
+focus last chosen, or at its nearest position when it lacks that one.
 ZYP stacks initially select their central plane. Their focal positions are
 shown as plane numbers because the physical Z spacing is unverified.
 **Generate…** writes a synthetic bright-field z-stack
@@ -47,6 +49,33 @@ times each from dispatch to its final frame; the view moves to each recorded
 position as its request is sent, so its frame shows where it was recorded, and
 returns to where it was when the replay ends. The report counts incomplete frames
 and render failures. Plane changes and new opens are disabled while replay runs.
+
+**Contrast**, the **pixel value** and the slide **label** are the desktop
+viewer's, by Pvue's rules
+([Pvue/README.md](../Pvue/README.md#contrast-and-pixel-value)):
+
+- **Contrast.** The side panel has Low, High and Gamma sliders, **Auto** (fits Low
+  and High to the visible area) and **Reset**. Dragged, Gamma sticks at 0.45, 1 and
+  2.22; the arrow keys step past them. A change recolours the frame shown
+  without another tile. Each channel, or colour entry, keeps its own contrast
+  until another slide opens, and the minimap follows shortly after the slider
+  rests. Recordings do not hold the contrast; a replay runs at the default.
+- **Pixel value.** The footer shows the native pixel under the pointer and its raw
+  sample, before contrast and ICC; `≈` marks a value read at a reduced resolution.
+- **Label.** The side panel shows the slide's label, or its macro image when it
+  has no label, and nothing when it has neither.
+
+The browser client answers for the frames it drew, and the server for its own:
+
+- `GET /api/render` takes `low`, `high` and `gamma`, all three or none. With
+  `recolour=1`, a request for the very view this session rendered last is coloured
+  again from its samples; any other is rendered.
+- `GET /api/contrast` (Auto) takes the plane and the visible rectangle, and
+  `GET /api/pixel` the plane and a position in µm.
+- `GET /api/label` sends a JPEG, with `X-Pyra-Label: label` or `macro`, or 204.
+
+All three refuse a stale generation with 410. A pixel request during a render
+waits for it, and a render waits for a pixel request.
 
 **Analyse…** runs the Python processing bridge
 ([docs/python-bridge.md](../docs/python-bridge.md)) on the open DICOM
@@ -212,7 +241,7 @@ the server's. A revisited area can be served from the browser's tile cache.
   Both paths preserve the server's `X-Pyra-Incomplete` status. An incomplete
   navigation frame with a halo is retried once at the exact viewport size.
 - **Colour from channels.** A slide whose channels include R, G and B (named
-  so, any case) gets a first entry in the plane list, "Colour (R, G, B)", selected
+  so, any case) gets a first entry in the channel list, "Colour (R, G, B)", selected
   when the slide opens; the Z slider moves it between focal positions. The
   browser normally composes from the three channels' stored tiles. The fallback
   uses the same Pvue recipe on the server with `display=true`. Gallery slides
@@ -298,13 +327,14 @@ the server's. A revisited area can be served from the browser's tile cache.
   side's PBF: the TBF tiles held and the PBF slots used of those allocated at the
   level last used (for the server, the level of the last tile it sent or
   rendered; for the browser, the last render's), as the Qt viewer shows it.
-- **Navigation and plane list.** Fit, zoom, 1:1, pan, the minimap and the
+- **Navigation and channel list.** Fit, zoom, 1:1, pan, the minimap and the
   readouts follow Pvue's rules (`Pvue.nav`, the Qt viewer's too): the view's
   edges stay on the slide, zooming out stops at the fit, the wheel zooms about
   the mouse, and **+**, **−** and a wheel notch zoom by the zoom step in Settings
-  (1.25 by default, `pyra.zoomStep`). The plane list, its labels and
-  the entry a first open selects come from the server (`/api/open` "views",
-  "preferred_view"); the colour entries appear once the client runs.
+  (1.25 by default, `pyra.zoomStep`). The views, their
+  channels, the view each channel shows at a given focus and the one a first
+  open selects come from the server (`/api/open` "views", "channels",
+  "in_channel", "preferred_view").
 - **Side panel.** Drag the bar between the image and the panel (or focus it and
   use the arrow keys) to resize the panel; double-click it for the default
   360 px. The minimap grows with it. This browser remembers the width

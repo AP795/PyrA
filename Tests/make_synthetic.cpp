@@ -91,13 +91,13 @@ int main ( int argc, char **argv )
 		const auto key = std::string( argv[i] );
 		const auto value = std::string( argv[i + 1] );
 		if (key == "--size") {
-			unsigned w = 0, h = 0;
-			if (std::sscanf( value.c_str(), "%ux%u", &w, &h ) != 2) {
+			char *end = nullptr;
+			options.width = uint32_t( std::strtoul( value.c_str(), &end, 10 ) );
+			options.height = *end == 'x' ? uint32_t( std::strtoul( end + 1, &end, 10 ) ) : 0;
+			if (options.width == 0 || options.height == 0) {
 				usage();
 				return 2;
 			}
-			options.width = w;
-			options.height = h;
 		}
 		else if (key == "--tile") options.tile_edge = uint32_t( std::strtoul( value.c_str(), nullptr, 10 ) );
 		else if (key == "--z") options.z_levels = uint32_t( std::strtoul( value.c_str(), nullptr, 10 ) );

@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "cache_usage_widget.h"
+#include "contrast_widget.h"
 #include "generate_wsi_dialog.h"
+#include "label_widget.h"
 #include "minimap.h"
 #include "open_wsi_dialog.h"
 #include "settings_dialog.h"
@@ -20,14 +22,20 @@
 #include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLocale>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSlider>
 #include <QSpinBox>
@@ -37,8 +45,10 @@
 #include <QThread>
 #include <QTimer>
 #include <QTextCursor>
+#include <QUrl>
 
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -261,15 +271,15 @@ void test_viewer_settings_reopen_and_reset ( const QDir &directory )
 	window.show();
 	const auto ui = controls( window );
 	auto *viewport = window.findChild<pyra::test::Viewport *>();
-	auto *planes = window.findChild<QComboBox *>();
-	require( viewport && planes, "Viewer controls are missing" );
+	auto *slider = window.findChild<QSlider *>( QStringLiteral( "zSlider" ) );
+	require( viewport && slider, "Viewer controls are missing" );
 	window.open( path );
 	wait_for( [&] { return ui.native_->isEnabled() &&
 		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "Settings fixture did not render" );
 	pump( 100 );
 	viewport->zoom( 0.5, viewport->rect().center() );
 	viewport->pan( { 7, 5 } );
-	planes->setCurrentIndex( 1 );
+	slider->setValue( 1 );
 	pump( 300 );
 	const auto view = viewport->view_rect();
 	const auto mpp = viewport->mpp();
@@ -279,7 +289,7 @@ void test_viewer_settings_reopen_and_reset ( const QDir &directory )
 	wait_for( [&] { return ui.report_->toPlainText().contains( QStringLiteral( "PBF cache: 48 MiB" ) ) &&
 		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "A new PBF size did not reopen the slide" );
 	require( window.reader_options().decoded_cache_bytes == 48 * pyra::test::kBytesPerMiB &&
-		planes->currentIndex() == 1 && viewport->mpp() == mpp && viewport->view_rect() == view,
+		slider->value() == 1 && viewport->mpp() == mpp && viewport->view_rect() == view,
 		"Reopening for a new PBF size lost the plane or the view" );
 	pump( 200 );
 	apply_settings( window, [] ( pyra::test::SettingsDialog &dialog ) {
@@ -426,11 +436,11 @@ void test_viewer_z_slider_selects_available_positions ( const QDir &directory )
 	const auto ui = controls( window );
 	auto *slider = window.findChild<QSlider *>( QStringLiteral( "zSlider" ) );
 	auto *label = window.findChild<QLabel *>( QStringLiteral( "zPosition" ) );
-	auto *planes = window.findChild<QComboBox *>();
+	auto *channels = window.findChild<QComboBox *>( QStringLiteral( "channel" ) );
 	auto *viewport = window.findChild<pyra::test::Viewport *>();
 	auto *minimap = window.findChild<pyra::test::Minimap *>();
-	require( slider && label && planes && viewport && minimap, "Z navigation controls are missing" );
-	require( !slider->isVisible(), "Z slider is visible before opening an image" );
+	require( slider && label && channels && viewport && minimap, "Z navigation controls are missing" );
+	require( !slider->isVisible() && !channels->isVisible(), "Channel or Z controls are visible before opening an image" );
 	window.open( path );
 	wait_for( [&] { return ui.native_->isEnabled() && minimap->has_overview(); }, "Z fixture did not open" );
 	require( slider->isVisible() && slider->maximum() == 1 && slider->value() == 0,
@@ -452,19 +462,20 @@ void test_viewer_z_slider_selects_available_positions ( const QDir &directory )
 	wait_for( [&] { return minimap->has_overview() &&
 		window.statusBar()->currentMessage().contains( QStringLiteral( "recorded: 2" ) ); },
 		"Z slider selection did not render" );
-	require( planes->currentIndex() == 1 && label->text() == QStringLiteral( "Z 2 µm" ),
+	require( label->text() == QStringLiteral( "Z 2 µm" ),
 		"Z step did not select the sparse position at 2 micrometres" );
 	require( viewport->mpp() == mpp && viewport->view_rect() == bounds,
 		"Z slider changed the view position or zoom" );
 	require( viewport->grab().toImage() != before, "Z slider did not display the selected plane's pixels" );
-	planes->setCurrentIndex( 0 );
-	require( slider->value() == 0 && viewport->view_rect() == bounds,
-		"Combined selector did not synchronize Z while retaining the view" );
-	if (planes->count() > 2) {
-		planes->setCurrentIndex( 2 );
+	if (channels->count() > 1) {
+		require( channels->isVisible() && channels->itemText( 0 ) == QStringLiteral( "G" ) &&
+			channels->itemText( 1 ) == QStringLiteral( "DAPI" ), "The list does not name the channels alone" );
+		channels->setCurrentIndex( 1 );
 		require( !slider->isVisible(), "Single-Z channel retained the Z slider" );
-		planes->setCurrentIndex( 1 );
-		require( slider->isVisible() && slider->value() == 1, "Returning to a stack did not restore Z selection" );
+		require( viewport->mpp() == mpp && viewport->view_rect() == bounds, "Changing channel moved the view" );
+		channels->setCurrentIndex( 0 );
+		require( slider->isVisible() && slider->value() == 1 && viewport->view_rect() == bounds,
+			"Returning to a stack did not restore its focus" );
 	}
 	const auto recording = window.session_for_exit().recording;
 	require( recording.requests.size() >= 2 && recording.requests[1].plane.zlevel == 2 &&
@@ -637,6 +648,212 @@ void test_viewer_slide_report_on_reopen ( const QDir &directory )
 }
 
 
+void test_viewer_single_channel_has_no_channel_list ( const QDir &directory )
+{
+	auto temporary = QTemporaryDir( directory.filePath( QStringLiteral( "one-channel-XXXXXX" ) ) );
+	require( temporary.isValid(), "Cannot create the one-channel fixture directory" );
+	(void)pyra::test::write_test_wsi( temporary.path() );
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto window = pyra::test::ViewerWindow{};
+	window.show();
+	const auto ui = controls( window );
+	auto *channels = window.findChild<QComboBox *>( QStringLiteral( "channel" ) );
+	require( channels, "The channel list is missing" );
+	window.open( QDir( temporary.path() ).filePath( QStringLiteral( "gui_rgb_fixture.ptf" ) ) );
+	wait_for( [&] { return ui.native_->isEnabled(); }, "One-channel fixture did not open" );
+	require( channels->count() == 1 && !channels->isVisible(), "A single channel is offered as a choice" );
+	std::cout << "test_viewer_single_channel_has_no_channel_list: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
+}
+
+
+// The fixture's G plane at Z 0 is 37 at the view's centre and in its top left corner.
+// A drag across the Gamma control rests on its stops and skips the steps around
+// them; the arrow keys step off a stop.
+void test_viewer_gamma_sticks_when_dragged ()
+{
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto widget = pyra::test::ContrastWidget{};
+	widget.resize( 600, widget.sizeHint().height() );
+	widget.show();
+	pump( 20 );
+	auto *gamma = widget.findChild<QSlider *>( QStringLiteral( "contrastGamma" ) );
+	const auto *text = widget.findChild<QLabel *>( QStringLiteral( "contrastGammaValue" ) );
+	require( gamma && text, "The Gamma control is missing" );
+	const auto mouse = [gamma] ( QEvent::Type type, int x ) {
+		const auto at = QPointF( x, gamma->height() / 2 );
+		const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+		auto event = QMouseEvent( type, at, gamma->mapToGlobal( at ), button,
+			type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier );
+		QApplication::sendEvent( gamma, &event );
+	};
+	const auto near_stop = [gamma] {
+		for (const auto stop : pyra::pvue::kContrastGammaStops) {
+			const auto away = std::abs( gamma->value() - pyra::pvue::gamma_step( stop ) );
+			if (away > 0 && away <= pyra::pvue::kContrastGammaStickSteps)
+				return true;
+		}
+		return false;
+	};
+	const auto centre = gamma->width() / 2;
+	mouse( QEvent::MouseButtonPress, centre );
+	require( gamma->isSliderDown(), "The Gamma handle was not taken" );
+	auto texts = QStringList{};
+	for (const auto end : { 0, gamma->width() }) {
+		for (auto x = centre; x != end; x += end > centre ? 1 : -1) {
+			mouse( QEvent::MouseMove, x );
+			require( !near_stop(), "The drag rested beside a stop" );
+			texts << text->text();
+		}
+	}
+	for (const auto *stop : { "0.45", "1.00", "2.22" })
+		require( texts.contains( QString::fromLatin1( stop ) ), "The drag missed a stop" );
+	mouse( QEvent::MouseMove, centre );
+	mouse( QEvent::MouseButtonRelease, centre );
+	require( widget.contrast().neutral() && !gamma->isSliderDown(), "Gamma did not rest at 1" );
+	auto key = QKeyEvent( QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier );
+	QApplication::sendEvent( gamma, &key );
+	require( gamma->value() == 1 && text->text() == QStringLiteral( "1.02" ), "A key did not step off the stop" );
+	std::cout << "test_viewer_gamma_sticks_when_dragged: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
+}
+
+
+void test_viewer_contrast_and_pixel ( const QDir &directory )
+{
+	auto temporary = QTemporaryDir( directory.filePath( QStringLiteral( "contrast-XXXXXX" ) ) );
+	require( temporary.isValid(), "Cannot create the contrast fixture directory" );
+	const auto path = pyra::test::write_test_wsi( temporary.path() );
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto window = pyra::test::ViewerWindow{};
+	window.resize( 1280, 900 );
+	window.show();
+	const auto ui = controls( window );
+	auto *viewport = window.findChild<pyra::test::Viewport *>();
+	auto *minimap = window.findChild<pyra::test::Minimap *>();
+	auto *contrast = window.findChild<pyra::test::ContrastWidget *>();
+	auto *high = window.findChild<QSlider *>( QStringLiteral( "contrastHigh" ) );
+	auto *low = window.findChild<QSlider *>( QStringLiteral( "contrastLow" ) );
+	auto *automatic = window.findChild<QPushButton *>( QStringLiteral( "contrastAuto" ) );
+	auto *reset = window.findChild<QPushButton *>( QStringLiteral( "contrastReset" ) );
+	auto *channels = window.findChild<QComboBox *>( QStringLiteral( "channel" ) );
+	auto *slider = window.findChild<QSlider *>( QStringLiteral( "zSlider" ) );
+	auto *pixel = window.findChild<QLabel *>( QStringLiteral( "pixelReadout" ) );
+	require( viewport && minimap && contrast && high && low && automatic && reset && channels && slider && pixel,
+		"Contrast controls are missing" );
+	require( !contrast->isEnabled(), "Contrast is enabled without a slide" );
+	window.open( path );
+	wait_for( [&] { return ui.native_->isEnabled() && minimap->has_overview() &&
+		window.statusBar()->currentMessage().contains( QStringLiteral( " ms |" ) ); }, "Contrast fixture did not open" );
+	const auto grey = [&] { return qGray( viewport->grab().toImage().pixel( viewport->rect().center() ) ); };
+	const auto map_grey = [&] {
+		const auto image = minimap->mapping().image;
+		return qGray( minimap->grab().toImage().pixel( ( image.topLeft() +
+			QPointF( image.width(), image.height() ) / 8 ).toPoint() ) );
+	};
+	const auto plain = grey();
+	const auto plain_map = map_grey();
+	const auto message = window.statusBar()->currentMessage();
+	require( contrast->isEnabled() && high->maximum() == 255 && high->value() == 255 && !reset->isEnabled(),
+		"The controls do not start at the plane's full range" );
+	const auto centre = QPointF( viewport->rect().center() );
+	auto move = QMouseEvent( QEvent::MouseMove, centre, viewport->mapToGlobal( centre ), Qt::NoButton, Qt::NoButton,
+		Qt::NoModifier );
+	QApplication::sendEvent( viewport, &move );
+	wait_for( [&] { return pixel->text().contains( QStringLiteral( " · " ) ); }, "No pixel value under the pointer" );
+	const auto stored = pixel->text();
+// Every step of a drag asks; only the last one must show.
+	for (auto value = 250; value >= 50; value -= 25)
+		high->setValue( value );
+	wait_for( [&] { return grey() > plain + 50; }, "Lowering High did not brighten the view" );
+	wait_for( [&] { return map_grey() > plain_map + 50; }, "The minimap did not follow the contrast" );
+	require( window.statusBar()->currentMessage() == message, "A contrast change rendered the slide" );
+	QApplication::sendEvent( viewport, &move );
+	pump( 50 );
+	require( pixel->text() == stored, "Contrast changed the stored sample" );
+	low->setValue( 200 );
+	require( low->value() == 49 && contrast->contrast().low < contrast->contrast().high, "Low passed High" );
+	const auto first = contrast->contrast();
+	slider->setValue( 1 );
+	require( contrast->contrast() == first, "Focal positions do not share their contrast" );
+	if (channels->count() > 1) {
+		channels->setCurrentIndex( 1 );
+		require( contrast->contrast().neutral() && high->maximum() == 4095, "Another channel took over the contrast" );
+		channels->setCurrentIndex( 0 );
+	}
+	slider->setValue( 0 );
+	require( contrast->contrast() == first && low->value() == 49, "Returning to the channel lost its contrast" );
+	reset->click();
+	wait_for( [&] { return minimap->has_overview() && std::abs( grey() - plain ) <= 1; }, "Reset did not restore the view" );
+	wait_for( [&] { return viewport->isEnabled() && !window.findChild<QProgressBar *>()->isVisible(); }, "The view did not settle" );
+	automatic->click();
+	wait_for( [&] { return !contrast->contrast().neutral(); }, "Auto did not set the contrast" );
+	require( contrast->contrast().low <= 37 / 255.0 && contrast->contrast().high >= 37 / 255.0,
+		"Auto left out the only grey value" );
+	window.open( path );
+	wait_for( [&] { return ui.native_->isEnabled() && minimap->has_overview(); }, "The slide did not reopen" );
+	require( contrast->contrast().neutral(), "The contrast survived another open" );
+	std::cout << "test_viewer_contrast_and_pixel: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
+}
+
+
+// Sends the window a drag and drop of `urls`; true when the drop is taken.
+bool dropped ( pyra::test::ViewerWindow &window, const QList<QUrl> &urls )
+{
+	auto data = QMimeData{};
+	data.setUrls( urls );
+	const auto position = window.rect().center();
+	auto enter = QDragEnterEvent( position, Qt::CopyAction | Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier );
+	QApplication::sendEvent( &window, &enter );
+	auto drop = QDropEvent( position, Qt::CopyAction | Qt::MoveAction, &data, Qt::LeftButton, Qt::NoModifier );
+	QApplication::sendEvent( &window, &drop );
+	require( enter.isAccepted() == drop.isAccepted(), "The drag and its drop disagree" );
+	require( !drop.isAccepted() || drop.dropAction() == Qt::CopyAction, "A drop would move the slide" );
+	return drop.isAccepted();
+}
+
+
+void test_viewer_label_and_drop ( const QDir &directory )
+{
+	const auto url = [&] ( const char *name ) { return QUrl::fromLocalFile( directory.filePath( QLatin1String( name ) ) ); };
+	auto timer = QElapsedTimer{};
+	timer.start();
+	auto window = pyra::test::ViewerWindow{};
+	window.resize( 1280, 900 );
+	window.show();
+	const auto ui = controls( window );
+	auto *label = window.findChild<pyra::test::LabelWidget *>();
+	auto *title = window.findChild<QLabel *>( QStringLiteral( "labelTitle" ) );
+	require( label && title && !label->isVisible(), "The label pane shows without a slide" );
+	require( !dropped( window, { url( "label.ptf" ), url( "macro.ptf" ) } ), "Two files were taken" );
+	require( !dropped( window, { QUrl( QStringLiteral( "https://example.org/label.ptf" ) ) } ), "A web link was taken" );
+	require( !dropped( window, { url( "missing.ptf" ) } ) && !dropped( window, { url( "." ) } ),
+		"A missing file or a folder was taken" );
+	require( dropped( window, { url( "label.ptf" ) } ), "A slide file was refused" );
+	require( !dropped( window, { url( "macro.ptf" ) } ), "A drop was taken while a slide opens" );
+	wait_for( [&] { return ui.native_->isEnabled() && window.windowTitle().contains( QStringLiteral( "label.ptf" ) ); },
+		"The dropped slide did not open" );
+	wait_for( [&] { return label->isVisible(); }, "The slide's label did not show" );
+	require( title->text() == QStringLiteral( "Label" ), "The label pane has the wrong title" );
+	require( window.grab().save( directory.filePath( QStringLiteral( "images/viewer_label.png" ) ) ),
+		"Cannot save the label screenshot" );
+	ui.record_->trigger();
+	require( !dropped( window, { url( "macro.ptf" ) } ), "A drop was taken while recording" );
+	ui.stop_->trigger();
+	wait_for( [&] { return ui.record_->isEnabled(); }, "Recording did not stop" );
+	require( dropped( window, { url( "macro.ptf" ) } ), "A second slide was refused" );
+	wait_for( [&] { return label->isVisible() && title->text() == QStringLiteral( "Macro" ); },
+		"The macro did not stand in for the label" );
+	require( dropped( window, { url( "coarse.ptf" ) } ), "A slide without a label was refused" );
+	wait_for( [&] { return window.windowTitle().contains( QStringLiteral( "coarse.ptf" ) ) && ui.native_->isEnabled(); },
+		"The third slide did not open" );
+	pump( 200 );
+	require( !label->isVisible(), "The previous slide's label stayed" );
+	std::cout << "test_viewer_label_and_drop: PASS (" << timer.nsecsElapsed() / 1000 << " us)\n";
+}
+
+
 int main ( int argc, char **argv )
 {
 	auto application = QApplication( argc, argv );
@@ -652,6 +869,10 @@ int main ( int argc, char **argv )
 		test_viewer_zyp_stack_shows_slider( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_viewer_recording_survives_restart( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_viewer_slide_report_on_reopen( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_viewer_single_channel_has_no_channel_list( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_viewer_gamma_sticks_when_dragged();
+		test_viewer_contrast_and_pixel( QDir( QString::fromLocal8Bit( argv[1] ) ) );
+		test_viewer_label_and_drop( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		test_viewer_settings_reopen_and_reset( QDir( QString::fromLocal8Bit( argv[1] ) ) );
 		auto window = pyra::test::ViewerWindow{};
 		window.resize( 1280, 900 );
@@ -670,7 +891,7 @@ int main ( int argc, char **argv )
 		require( minimap && usage_widget && minimap->parentWidget() == usage_widget->parentWidget() &&
 			usage_widget->geometry().top() > minimap->geometry().bottom(),
 			"Cache bars are not directly below the minimap" );
-		require( window.findChild<QSplitter *>()->count() == 3, "Cache display changed the inspector splitter layout" );
+		require( window.findChild<QSplitter *>()->count() == 4, "Cache display changed the inspector splitter layout" );
 		require( ui.report_->toPlainText().contains( QStringLiteral( "Cache type: Level" ) ) &&
 			ui.report_->toPlainText().contains( QStringLiteral( "decoder threads: 2" ) ),
 			"Open report omitted the selected cache type or thread count" );

@@ -1,0 +1,94 @@
+# Pvue's contrast controls (contrast.h), one case per line, checked by both
+# tests/contrast_test.cpp and web/pvue_view_test.cjs (Pvue.contrastRules) so that
+# the C++ rule and its JS twin cannot drift apart.
+#
+# step <fraction> <steps> -> <control position>
+step 0 255 -> 0
+step 1 255 -> 255
+step 0.5 255 -> 128
+step 0.25 4095 -> 1024
+step -0.2 1000 -> 0
+step 1.5 1000 -> 1000
+#
+# low <low step> <high step> <steps> <moved to> -> <low step> <high step>
+# Low stops one step under High.
+low 0 255 255 40 -> 40 255
+low 0 100 255 100 -> 99 100
+low 0 100 255 200 -> 99 100
+low 10 100 255 -5 -> 0 100
+low 0 1 255 9 -> 0 1
+low 0 4095 4095 1874 -> 1874 4095
+#
+# high <low step> <high step> <steps> <moved to> -> <low step> <high step>
+# High stops one step over Low.
+high 0 255 255 40 -> 0 40
+high 50 255 255 50 -> 50 51
+high 50 255 255 0 -> 50 51
+high 0 100 255 300 -> 0 255
+high 254 255 255 0 -> 254 255
+#
+# gamma <step> -> <gamma>
+gamma 0 -> 1
+gamma 30 -> 1.9952623149688795
+gamma -30 -> 0.5011872336272722
+gamma 70 -> 5.011872336272722
+gamma 200 -> 5.011872336272722
+gamma -200 -> 0.19952623149688797
+gamma 35 -> 2.2222222222222223
+gamma -35 -> 0.45
+gamma 36 -> 2.2908676527677727
+gamma 34 -> 2.187761623949553
+gamma 1 -> 1.0232929922807541
+#
+# gamma_drag <step> -> <gamma>: by the pointer, sticking at 0.45, 1 and 1/0.45
+gamma_drag 0 -> 1
+gamma_drag 4 -> 1
+gamma_drag -4 -> 1
+gamma_drag 5 -> 1.1220184543019633
+gamma_drag 31 -> 2.2222222222222223
+gamma_drag 39 -> 2.2222222222222223
+gamma_drag 30 -> 1.9952623149688795
+gamma_drag 40 -> 2.51188643150958
+gamma_drag -31 -> 0.45
+gamma_drag -39 -> 0.45
+gamma_drag -40 -> 0.3981071705534972
+gamma_drag 70 -> 5.011872336272722
+#
+# gamma_step <gamma> -> <step>
+gamma_step 1 -> 0
+gamma_step 2 -> 30
+gamma_step 0.5 -> -30
+gamma_step 100 -> 70
+gamma_step 0.45 -> -35
+gamma_step 2.2222222222222223 -> 35
+gamma_step 0 -> 0
+#
+# value_text <step> <steps> <percent 0|1> -> <text>
+value_text 1874 4095 0 -> 1874
+value_text 0 1000 1 -> 0.0 %
+value_text 458 1000 1 -> 45.8 %
+value_text 1000 1000 1 -> 100.0 %
+#
+# gamma_text <gamma> -> <text>
+gamma_text 1 -> 1.00
+gamma_text 1.9952623149688795 -> 2.00
+gamma_text 0.45 -> 0.45
+gamma_text 2.2222222222222223 -> 2.22
+gamma_text 0.19952623149688797 -> 0.20
+#
+# text <key> -> <text>: every text of the viewers' tools, in contrast_json()
+text contrast -> Contrast
+text low -> Low
+text high -> High
+text gamma -> Gamma
+text auto -> Auto
+text reset -> Reset
+text low_hint -> Samples at or below this value are shown black.
+text high_hint -> Samples at or above this value are shown at full brightness.
+text gamma_hint -> Below 1 brightens the middle tones, above 1 darkens them.
+text auto_hint -> Fits Low and High to the samples in view, leaving out the darkest and brightest 0.1 %.
+text reset_hint -> Shows the full range, without contrast.
+text auto_unavailable -> Auto needs a complete view: wait for the image, then try again.
+text label -> Label
+text macro -> Macro
+text pixel_hint -> Pixel and stored sample under the pointer, before contrast and colour profile. ≈: zoomed out, the sample is the shown resolution's.

@@ -25,12 +25,21 @@ struct ViewEntry {
 	std::string channel;			// kColourChannel for a composite; empty for an unnamed plane
 	double z = 0;					// µm, or the plane's index when z_is_index
 	bool z_is_index = false;
-	std::string label;				// "Colour (R, G, B) · Z 2 µm", "DAPI · Z plane 3", "Default · Z 0 µm"
+	std::size_t channel_index = 0;	// its channel in ViewList::channels
 	bool icc_available = false;
+	ContrastScale contrast;			// how its Low and High controls read
+};
+
+// What the channel list offers: a channel, or the colour composite, at every
+// focal position it has. The Z slider steps through `entries`.
+struct ViewChannel {
+	std::string label;				// "Colour (R, G, B)", "DAPI", "Default" for an unnamed channel
+	std::vector<std::size_t> entries;	// indexes into ViewList::entries, by ascending Z
 };
 
 struct ViewList {
 	std::vector<ViewEntry> entries;
+	std::vector<ViewChannel> channels;	// in the order of their first entries
 	std::size_t preferred = 0;		// the entry a first open selects
 };
 
@@ -43,5 +52,11 @@ std::string z_label ( double z, bool z_is_index );
 // without one). A first open selects the colour composite at the default
 // plane's focal position, else the first composite, else the default plane.
 ViewList view_entries ( const std::vector<PlaneDesc> &planes, bool gallery, uint32_t default_plane );
+
+
+// The entry to show when `channel` is chosen while the focus is at `entry`:
+// that entry in its own channel, else the nearest Z (the lower of two equally
+// near), or the same step of the stack when either position is only an index.
+std::size_t entry_in_channel ( const ViewList &list, std::size_t entry, std::size_t channel );
 
 } // namespace pyra::pvue

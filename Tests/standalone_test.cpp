@@ -271,6 +271,40 @@ void test_ptf_write_render_round_trip ( const std::filesystem::path &output )
 }
 
 
+// A small slide with a macro, and a label when asked; each pixel of an auxiliary
+// image is (x, y, blue), blue telling the two apart (11 the label, 22 the macro).
+void write_label_fixture ( const std::filesystem::path &path, bool label )
+{
+	auto error = std::string{};
+	auto writer = priml::PtfWriter{};
+	require( writer.open( path.string(), &error ), "Label fixture open: " + error );
+	auto spec = priml::PtfLevelSpec{};
+	spec.size = { kTestEdge, kTestEdge };
+	spec.tile = spec.size;
+	spec.tags.valid = true;
+	spec.tags.mpp = 1;
+	spec.tags.pixel_type = priml::LevelPixelType::Gray8;
+	spec.codec = priml::ImgCodec::Jpeg;
+	spec.encode.quality = priml::kImageDefaultLossyQuality;
+	auto fetch = priml::PtfTileFetch<uint8_t>( [] ( const priml::Rtlbr<int> &, priml::Pwhl<uint8_t> *tile ) {
+		std::fill( tile->buf.begin(), tile->buf.end(), kGrayValue );
+		return true;
+	} );
+	require( writer.add_level( spec, fetch, &error ), "Label fixture level: " + error );
+	const auto add = [&] ( const char *name, int width, int height, uint8_t blue ) {
+		auto image = priml::Pwhl<priml::Rgb>( priml::Dim2D<int>{ width, height }, priml::uninit );
+		for (auto y = 0; y < height; ++y)
+			for (auto x = 0; x < width; ++x)
+				image.rowp( y )[x] = priml::Rgb{ uint8_t( x ), uint8_t( y ), blue };
+		require( writer.add_aux( name, image, &error ), "Label fixture image: " + error );
+	};
+	if (label)
+		add( priml::kAuxFrost, 60, 40, 11 );
+	add( priml::kAuxMacro, 150, 50, 22 );
+	require( writer.close( &error ), "Label fixture close: " + error );
+}
+
+
 void test_wsi_render_shared_slide ( const std::filesystem::path &output )
 {
 	const auto path = ( output / "standalone.ptf" ).string();
@@ -540,6 +574,10 @@ int main ( int argc, char **argv )
 			} );
 		require( writer.add_level( spec, fetch, &error ), error );
 		require( writer.close( &error ), error );
+	} );
+	passed &= run_case( "write_c_api_label_fixtures", [&] {
+		write_label_fixture( std::filesystem::path( argv[1] ) / "label.ptf", true );
+		write_label_fixture( std::filesystem::path( argv[1] ) / "macro.ptf", false );
 	} );
 	passed &= run_case( "write_c_api_color_fixtures", [&] {
 		const auto output = std::filesystem::path( argv[1] );

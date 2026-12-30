@@ -40,6 +40,59 @@ async function fetchAll(ids, fetchOne) {
 	return results;
 }
 
+// The view under a contrast: the client's render equals the server's, recolouring
+// its samples equals a fresh render, and Auto and the pixel under a position are
+// the server's, an overview in between or not.
+async function checkTools(module, api, image, plane, view, complete, icc, slide) {
+	const contrast = {low: 0.1, high: 0.7, gamma: 0.8};
+	const target = (overview, {low, high, gamma} = {low: 0, high: 1, gamma: 1}) =>
+		module._pvue_client_target(overview, low, high, gamma);
+	const render = () => module._pvue_client_render(plane.index, view.x, view.y, view.width, view.height, view.mpp, Number(icc));
+	const pixels = () => module.HEAPU8.slice(module._pvue_client_pixels(), module._pvue_client_pixels() +
+		module._pvue_client_width() * module._pvue_client_height() * 4);
+	const largest = (a, b) => a.length !== b.length ? 255 : a.reduce((most, value, i) => Math.max(most, Math.abs(value - b[i])), 0);
+	const failures = [];
+	const expect = (condition, what) => { if (!condition) failures.push(what); };
+	const plain = await complete(render);
+	target(0, contrast);
+	const narrowed = await complete(render);
+	expect(largest(plain, narrowed) > 0, 'the contrast changed nothing');
+	const request = {generation: image.generation, plane: plane.index, icc: Number(icc), ...view};
+	const served = new Uint8Array(await (await api(`/api/render?${new URLSearchParams({...request, ...contrast})}`)).arrayBuffer());
+// A stretched contrast multiplies the decoders' rounding too.
+	const rounding = Math.ceil(kLossyRounding * 4);
+	const differs = largest(served, narrowed);
+	expect(differs <= rounding, `the server's contrast differs by ${differs}`);
+	target(0);
+	expect(module._pvue_client_recolour() === 1 && largest(pixels(), plain) === 0, 'recolouring to the default differs');
+	target(0, contrast);
+	expect(module._pvue_client_recolour() === 1 && largest(pixels(), narrowed) === 0, 'recolouring differs');
+	target(1);
+	await complete(() => module._pvue_client_render(plane.index, plane.x, plane.y, plane.width, plane.height,
+		Math.max(plane.width, plane.height) / 512, Number(icc)));
+	target(0);
+	const texts = [];
+	for (const [u, v] of [[0.5, 0.5], [0.31, 0.62], [0.83, 0.17]]) {
+		const x = view.x + u * view.width, y = view.y + v * view.height;
+		const text = module.UTF8ToString(module._pvue_client_pixel_text(x, y));
+		const {text: expected} = await (await api(`/api/pixel?${new URLSearchParams({generation: image.generation,
+			plane: plane.index, x, y})}`)).json();
+		const numbers = value => (value.match(/\d+/g) ?? []).map(Number);
+		const [a, b] = [numbers(text), numbers(expected)];
+		expect(text && a.length === b.length && a.every((value, i) => Math.abs(value - b[i]) <= (i < 2 ? 0 : kLossyRounding)),
+			`pixel '${text}' instead of '${expected}'`);
+		texts.push(text);
+	}
+	const auto = module._pvue_client_auto(view.x, view.y, view.width, view.height, view.mpp);
+	const {contrast: found} = await (await api(`/api/contrast?${new URLSearchParams(request)}`)).json();
+	const own = auto ? Array.from(module.HEAPF64.slice(auto >> 3, (auto >> 3) + 2)) : null;
+	expect(Boolean(own) === Boolean(found) && (!own || Math.abs(own[0] - found.low) + Math.abs(own[1] - found.high) < 0.02),
+		`Auto ${own} instead of ${JSON.stringify(found)}`);
+	console.log(`test_web_client_contrast_and_pixel ${slide}: ${failures.length ? 'FAIL ' + failures.join('; ') : 'PASS'} ` +
+		`(contrast within ${differs}, Auto ${own?.map(value => value.toFixed(3))}, ${texts[0]})`);
+	return !failures.length;
+}
+
 async function main() {
 	const [clientJs, base, ...args] = process.argv.slice(2);
 	const icc = args[0] === '--icc';
@@ -167,6 +220,7 @@ async function main() {
 			console.log(label);
 			++mismatches;
 		}
+		if (!await checkTools(module, api, image, plane, viewAt(fit / 4), complete, icc, slide)) ++failed;
 		if (icc && !iccChanged) throw new Error(`${slide}: ICC on and off produced the same views`);
 		const compositeBase = module._pvue_client_composite_planes() >> 2;
 // The composite holding the tested plane, else the slide's first: a slide with

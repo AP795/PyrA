@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 	<script src="/pvue_settings.js" defer></script>
 	<script src="/viewer.js" defer></script>
 	<script src="/viewer_replay.js" defer></script>
+	<script src="/viewer_tools.js" defer></script>
 </head>
 <body>
 	<header>
@@ -51,13 +52,19 @@ SPDX-License-Identifier: MIT
 			aria-valuemin="240" tabindex="0" title="Drag to resize the side panel; double-click for the default width"></div>
 		<aside>
 			<section class="panel"><h2>Navigator</h2>
-				<label for="plane">Channel / Z plane</label><select id="plane" disabled><option>No image open</option></select>
+				<div id="channel-control" hidden><label for="channel">Channel</label><select id="channel" disabled></select></div>
 				<div class="navigator">
 					<canvas id="minimap" aria-label="Overview. Click or drag to navigate."></canvas>
 					<div id="z-control" hidden><label for="z-slider" id="z-position">Z</label>
 						<input id="z-slider" type="range" min="0" max="0" step="1" value="0" aria-label="Focal plane Z" aria-orientation="vertical" disabled>
 					</div></div>
 				<dl><dt>Resolution</dt><dd id="resolution">—</dd><dt>View raster</dt><dd id="raster">—</dd></dl></section>
+			<section class="panel contrast"><div class="contrast-heading"><h2 id="contrast-title">Contrast</h2>
+				<button id="contrast-auto" disabled>Auto</button><button id="contrast-reset" disabled>Reset</button></div>
+				<label for="contrast-low" id="contrast-low-name">Low</label><input id="contrast-low" type="range" step="1" disabled><output id="contrast-low-value">—</output>
+				<label for="contrast-high" id="contrast-high-name">High</label><input id="contrast-high" type="range" step="1" disabled><output id="contrast-high-value">—</output>
+				<label for="contrast-gamma" id="contrast-gamma-name">Gamma</label><input id="contrast-gamma" type="range" step="1" disabled><output id="contrast-gamma-value">—</output></section>
+			<section class="panel" id="label-panel" hidden><h2 id="label-title">Label</h2><img id="label-image" class="slide-label" alt=""></section>
 			<section class="panel"><h2>Render timing</h2><dl><dt>Native render</dt><dd id="render-time">—</dd>
 				<dt>Request + display</dt><dd id="total-time">—</dd><dt>Total sent</dt><dd id="transfer">—</dd></dl>
 				<p class="hint">Lossless display pixels. Timings are the last render's and include different parts of the rendering path; Total sent counts the stored tiles the server sent for the open image.</p></section>
@@ -72,7 +79,7 @@ SPDX-License-Identifier: MIT
 	<footer>
 		<div><span id="status" role="status">Starting local viewer…</span>
 			<div id="recording-status" role="status" hidden></div></div>
-		<span id="position"></span>
+		<span id="pixel"></span><span id="position"></span>
 	</footer>
 	<dialog id="open-dialog">
 		<form id="open-form">

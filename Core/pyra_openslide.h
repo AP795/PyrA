@@ -23,6 +23,9 @@ public:
 // its next render. A throw leaves the caller's destination untouched.
 	virtual const unsigned char *render ( const pyra_image_request &request,
 		const pyra_image_layout &layout, uint8_t *coverage ) = 0;
+// pyra_get_label_image: which picture there is, and its RGB8 rows.
+	virtual void label_size ( uint32_t *width, uint32_t *height, pyra_label_kind *kind ) const = 0;
+	virtual void read_label ( unsigned char *rows, size_t row_stride_bytes ) const = 0;
 };
 
 class OpenSlideContext {

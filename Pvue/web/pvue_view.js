@@ -144,6 +144,47 @@ function settingsRules(limits) {
 	};
 }
 
+// The contrast controls' rules (pvue/contrast.h) with the bounds a server sends
+// in contrast_json(): {gamma_steps, gamma_scale, gamma_stops, gamma_stick_steps,
+// overview_delay_ms, texts}. A contrast is {low, high, gamma}, low and high
+// fractions of the full range; a control stands at a whole step of its scale {steps, percent}. Auto and the
+// pixel under the pointer have no twin: Pvue's C++ answers them wherever the
+// frame was rendered.
+/** @param {PvueContrastLimits} limits @returns {PvueContrastRules} */
+function contrastRules(limits) {
+	/** @param {number} value */
+	const rounded = value => Math.sign(value) * Math.floor(Math.abs(value) + 0.5) + 0;
+	/** @param {number} fraction @param {number} steps */
+	const step = (fraction, steps) => rounded(clampTo(fraction, 0, 1) * steps);
+	/** @param {number} gamma */
+	const gammaStep = gamma => gamma > 0 && Number.isFinite(gamma)
+		? clampTo(rounded(Math.log10(gamma) * limits.gamma_scale), -limits.gamma_steps, limits.gamma_steps) : 0;
+	return {
+		limits,
+		neutral: () => ({low: 0, high: 1, gamma: 1}),
+		step,
+		withLow: (contrast, to, steps) => ({...contrast,
+			low: clampTo(to, 0, Math.max(0, step(contrast.high, steps) - 1)) / steps}),
+		withHigh: (contrast, to, steps) => ({...contrast,
+			high: clampTo(to, Math.min(steps, step(contrast.low, steps) + 1), steps) / steps}),
+		withGamma: (contrast, to, dragged) => {
+			const at = clampTo(to, -limits.gamma_steps, limits.gamma_steps);
+			const reach = dragged ? limits.gamma_stick_steps : 0;
+			const stop = limits.gamma_stops.find(gamma => Math.abs(at - gammaStep(gamma)) <= reach);
+			return {...contrast, gamma: stop ?? 10 ** (at / limits.gamma_scale)};
+		},
+		gammaStep,
+		text: (at, scale) => scale.percent ? `${(100 * at / scale.steps).toFixed(1)} %` : String(at),
+		gammaText: gamma => gamma.toFixed(2)
+	};
+}
+
+// Two contrasts give the same picture; a missing one is the default.
+/** @param {PvueContrast | undefined} a @param {PvueContrast | undefined} b */
+function sameContrast(a, b) {
+	return (a?.low ?? 0) === (b?.low ?? 0) && (a?.high ?? 1) === (b?.high ?? 1) && (a?.gamma ?? 1) === (b?.gamma ?? 1);
+}
+
 // Where a frame rendered for `frame` lands in the raster of `view` (placed_rect).
 /** @param {PvueRect} frame @param {PvueRect} view */
 function placedRect(frame, view) {
@@ -151,11 +192,11 @@ function placedRect(frame, view) {
 		height: frame.height / view.mpp};
 }
 
-// The two requests name the same frame: slide, plane and kind of view.
+// The two requests name the same frame: slide, plane, kind of view and contrast.
 /** @param {PvueView} a @param {PvueView} b */
 function sameView(a, b) {
 	return a.epoch === b.epoch && a.generation === b.generation && a.plane === b.plane &&
-		Boolean(a.display) === Boolean(b.display);
+		Boolean(a.display) === Boolean(b.display) && sameContrast(a.contrast, b.contrast);
 }
 
 // The shown frame is complete and covers the view.
@@ -178,6 +219,18 @@ function servesView(prepared, view, halo) {
  */
 function needsRender(frame, inflight, view, halo) {
 	return !(frame?.complete && servesView(frame.request, view, halo)) && !servesView(inflight, view, halo);
+}
+
+// The request that gives the shown frame `view`'s contrast, when only that sets
+// them apart: the same picture, coloured again. Null when it takes a render.
+/** @param {{complete?: boolean, request?: PvueView} | null | undefined} frame @param {PvueView} view @param {number} halo */
+function recolourRequest(frame, view, halo) {
+	const shown = frame?.complete ? frame.request : null;
+	if (!shown || Boolean(shown.icc) !== Boolean(view.icc) || sameContrast(shown.contrast, view.contrast)) return null;
+	const {epoch, generation, plane, display, icc, x, y, width, height, mpp} = shown;
+	const request = {epoch, generation, plane, display, icc, x, y, width, height, mpp, halo: shown.halo,
+		contrast: view.contrast, recolour: true};
+	return servesView(request, view, halo) ? request : null;
 }
 
 // Navigation, the JS twin of pvue/view_nav.h; ../tests/vectors/view_nav.txt holds
@@ -314,6 +367,8 @@ class PvueClient {
 		this.firstRequest = 1;
 		/** @type {Record<PvueLane, number>} */
 		this.shown = {view: 0, overview: 0};
+		/** @type {Map<number, (answer: any) => void>} */
+		this.asked = new Map();
 	}
 
 	static available() { return typeof Worker !== 'undefined'; }
@@ -335,6 +390,8 @@ class PvueClient {
 		this.ready = false;
 		this.firstRequest = this.next + 1;
 		this.failed.clear();
+		for (const answer of this.asked.values()) answer(undefined);
+		this.asked.clear();
 		this.composites = [];
 		this.generation = generation;
 		if (!this.start()) return false;
@@ -363,6 +420,27 @@ class PvueClient {
 	/** @param {number} caches */
 	clear(caches) {
 		if (this.worker && this.ready) this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type: 'clear', caches}));
+	}
+
+	// Low and High fitted to the samples of the view the browser rendered last,
+	// inside `view`; null when it holds none of that plane.
+	/** @param {PvueView} view @returns {Promise<PvueContrast | null>} */
+	async autoContrast(view) { return (await this.ask('auto', {request: view})) ?? null; }
+
+	// The sample of the view the browser rendered last at (x, y) microns, as
+	// frame_pixel_text writes it; empty when there is none to show.
+	/** @param {PvueView} view @param {number} x @param {number} y @returns {Promise<string>} */
+	async pixelText(view, x, y) { return (await this.ask('pixel', {request: view, x, y})) ?? ''; }
+
+	// An open answers what was asked about the slide before with undefined.
+	/** @param {'auto' | 'pixel'} type @param {any} fields @returns {Promise<any>} */
+	ask(type, fields) {
+		if (!this.worker || !this.ready) return Promise.resolve(undefined);
+		return new Promise(resolve => {
+			const id = ++this.next;
+			this.asked.set(id, resolve);
+			this.worker.postMessage(/** @satisfies {PvueWorkerTask} */ ({type, id, ...fields}));
+		});
 	}
 
 	// Asks for the client's cache usage; onCache({compressed, decoded}) answers,
@@ -429,6 +507,9 @@ class PvueClient {
 			this.options.onError?.(message);
 		} else if (message.type === 'cache') {
 			this.options.onCache?.(message);
+		} else if (message.type === 'auto' || message.type === 'pixel') {
+			this.asked.get(message.id)?.(message.type === 'auto' ? message.contrast : message.text);
+			this.asked.delete(message.id);
 		} else if (message.type === 'clear-failed') {
 			this.options.onClearFailed?.(message.message);
 		} else if (message.type === 'frame') {
@@ -635,6 +716,7 @@ class SlideReport {
 }
 
 // pvue_settings.js adds the rest.
-global.Pvue = {rasterScale, rasterClip, haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, coversView, servesView, needsRender,
+global.Pvue = {rasterScale, rasterClip, haloRequest, coversRect, servesRect, haloRetry, viewRequest, overviewRect, backdropRects, placedRect, settingsRules, contrastRules, sameContrast, coversView, servesView, needsRender,
+	recolourRequest,
 	nav, wheelNotches, zoomText, resolutionText, positionText, cacheText, cacheTitle, levelText, fillTemplate, viewKey, PvueClient, SlideReport};
 })(globalThis);
